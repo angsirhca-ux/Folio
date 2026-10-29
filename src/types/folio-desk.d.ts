@@ -5,6 +5,9 @@ declare global {
     folioDesk?: {
       isDesktop: boolean;
       platform: string;
+      /** Application Support folio-library.json — survives localStorage quota. */
+      readLibraryFile?: () => Promise<string | null>;
+      writeLibraryFile?: (json: string) => Promise<boolean>;
       openExternal?: (url: string) => Promise<void>;
       onEditorContextMenu?: (
         handler: (payload: {

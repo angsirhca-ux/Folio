@@ -235,23 +235,25 @@ function createWindow(url) {
     mainWindow?.show();
   });
 
-  // Windows / Linux: prefer US English; macOS uses the system spellchecker.
-  if (process.platform !== "darwin") {
-    try {
-      const session = mainWindow.webContents.session;
-      const available = session.availableSpellCheckerLanguages || [];
-      const prefer = ["en-US", "en-GB", "en"].filter((code) =>
-        available.includes(code),
-      );
-      if (prefer.length) session.setSpellCheckerLanguages(prefer);
-    } catch {
-      /* ignore */
-    }
+  // Windows / Linux / macOS: prefer English dictionaries when Chromium lists them.
+  // (macOS still uses the OS checker; setting languages helps Electron builds.)
+  try {
+    const session = mainWindow.webContents.session;
+    const available = session.availableSpellCheckerLanguages || [];
+    const prefer = ["en-US", "en-GB", "en"].filter((code) =>
+      available.includes(code),
+    );
+    if (prefer.length) session.setSpellCheckerLanguages(prefer);
+  } catch {
+    /* ignore */
   }
 
   mainWindow.webContents.on("context-menu", (_event, params) => {
     // Hand the menu to the renderer so Folio can draw paper/ink UI instead of
     // the OS chrome menu. Spell suggestions still come from Electron.
+    // Only editable prose — ignore sidebar / chrome right-clicks.
+    if (!params.isEditable && !params.misspelledWord) return;
+
     const raw =
       (params.selectionText || params.misspelledWord || "").trim().split(/\s+/)[0] ||
       "";
@@ -387,6 +389,44 @@ async function boot() {
   }
   createWindow(url);
 }
+
+/** Durable shelf — lives next to Chromium profile, not origin-scoped localStorage. */
+function libraryFilePath() {
+  return path.join(app.getPath("userData"), "folio-library.json");
+}
+
+ipcMain.handle("folio:read-library-file", async () => {
+  try {
+    const file = libraryFilePath();
+    if (!fs.existsSync(file)) return null;
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    console.error("Folio Desk: read library file failed", err);
+    return null;
+  }
+});
+
+ipcMain.handle("folio:write-library-file", async (_event, json) => {
+  if (typeof json !== "string" || json.length < 2) {
+    throw new Error("Invalid library payload");
+  }
+  // Guard against accidental empty shelves wiping a good file.
+  try {
+    const parsed = JSON.parse(json);
+    const books = parsed?.library?.books ?? parsed?.books;
+    if (!Array.isArray(books) || books.length === 0) {
+      throw new Error("Refusing to write an empty library shelf");
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Refusing")) throw err;
+    throw new Error("Library payload is not valid JSON");
+  }
+  const file = libraryFilePath();
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, json, "utf8");
+  fs.renameSync(tmp, file);
+  return true;
+});
 
 ipcMain.handle("folio:open-external", async (_event, url) => {
   if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {

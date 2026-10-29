@@ -16,6 +16,7 @@ import {
   Tags,
   Users,
   ClipboardCheck,
+  GitCompareArrows,
 } from "lucide-react";
 import type { Editor } from "@tiptap/react";
 import { BookPage } from "@/components/BookPage/BookPage";
@@ -23,6 +24,7 @@ import { ChapterSidebar } from "@/components/ChapterSidebar/ChapterSidebar";
 import { BetaReadersPanel } from "@/components/Editor/BetaReadersPanel";
 import { CritiquePanel } from "@/components/Editor/CritiquePanel";
 import { DevelopmentalPanel } from "@/components/Editor/DevelopmentalPanel";
+import { StyleComparePanel } from "@/components/Editor/StyleComparePanel";
 import { BackupDialog } from "@/components/Backup/BackupDialog";
 import { useManuscriptEditor } from "@/providers/ManuscriptEditorContext";
 import { ExportDialog } from "@/components/Export/ExportDialog";
@@ -41,6 +43,8 @@ import { WordToolsHost } from "@/components/Editor/WordToolsHost";
 import { SaveButton } from "@/components/SaveButton";
 import { Button } from "@/components/ui/button";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
+import { splitChapterAtCursor } from "@/lib/splitChapter";
+import { flushManuscriptPending } from "@/lib/manuscriptPendingFlush";
 import { useBook } from "@/providers/BookProvider";
 import { AppShell } from "@/components/Sidebar/AppShell";
 import { cn } from "@/lib/utils";
@@ -54,7 +58,9 @@ export function WritingApp() {
     activeChapter,
     book,
     saveNow,
+    mergeChapterUp,
     selectAdjacentChapter,
+    splitChapter,
     toggleFocusMode,
     toggleFullscreen,
     toggleSidebar,
@@ -70,6 +76,7 @@ export function WritingApp() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [betaOpen, setBetaOpen] = useState(false);
   const [critiqueOpen, setCritiqueOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorSceneId, setInspectorSceneId] = useState<string | null>(null);
   const [researchOpen, setResearchOpen] = useState(false);
@@ -79,6 +86,9 @@ export function WritingApp() {
     null,
   );
   const [activeReviewFlagId, setActiveReviewFlagId] = useState<string | null>(
+    null,
+  );
+  const [activeCompareFlagId, setActiveCompareFlagId] = useState<string | null>(
     null,
   );
   const [reviewPassKind, setReviewPassKind] =
@@ -110,6 +120,7 @@ export function WritingApp() {
     setEditorOpen(false);
     setBetaOpen(false);
     setCritiqueOpen(false);
+    setCompareOpen(false);
     setResearchOpen(false);
     setEncyclopediaOpen(false);
     setInspectorSceneId(resolveInspectorSceneId());
@@ -122,6 +133,7 @@ export function WritingApp() {
     setEditorOpen(false);
     setBetaOpen(false);
     setCritiqueOpen(false);
+    setCompareOpen(false);
     setInspectorOpen(false);
     setEncyclopediaOpen(false);
     setResearchOpen(true);
@@ -133,6 +145,7 @@ export function WritingApp() {
     setEditorOpen(false);
     setBetaOpen(false);
     setCritiqueOpen(false);
+    setCompareOpen(false);
     setInspectorOpen(false);
     setResearchOpen(false);
     setEncyclopediaOpen(true);
@@ -154,6 +167,35 @@ export function WritingApp() {
     [router],
   );
 
+  /** Break the open chapter at the caret (or a right-clicked position). */
+  const splitChapterHere = useCallback(
+    (pos?: number) => {
+      if (!editor || editor.isDestroyed) return;
+      if (pos == null && !editor.isFocused) return;
+      const split = splitChapterAtCursor(editor, pos);
+      if (!split) return;
+      // Bank the trimmed head first — the editor unmounts when the new
+      // chapter opens, and its pending flush would otherwise restore the
+      // half we just moved.
+      const pending = flushManuscriptPending();
+      splitChapter(activeChapter.id, {
+        ...split,
+        before:
+          pending?.documentId === activeChapter.id
+            ? pending.html
+            : split.before,
+      });
+    },
+    [editor, splitChapter, activeChapter.id],
+  );
+
+  const canMergeChapterUp = book.chapters[0]?.id !== activeChapter.id;
+
+  /** Undo of a split: fold this chapter back onto the one above. */
+  const mergeChapterHere = useCallback(() => {
+    mergeChapterUp(activeChapter.id);
+  }, [mergeChapterUp, activeChapter.id]);
+
   function openCritique() {
     setNotesOpen(false);
     setInspectorOpen(false);
@@ -162,8 +204,24 @@ export function WritingApp() {
     setGoalsOpen(false);
     setEditorOpen(false);
     setBetaOpen(false);
+    setCompareOpen(false);
     setActiveReviewFlagId(null);
+    setActiveCompareFlagId(null);
     setCritiqueOpen(true);
+  }
+
+  function openCompare() {
+    setNotesOpen(false);
+    setInspectorOpen(false);
+    setResearchOpen(false);
+    setEncyclopediaOpen(false);
+    setGoalsOpen(false);
+    setEditorOpen(false);
+    setBetaOpen(false);
+    setCritiqueOpen(false);
+    setActiveReviewFlagId(null);
+    setActiveCompareFlagId(null);
+    setCompareOpen(true);
   }
 
   const handlers = useMemo(
@@ -177,6 +235,7 @@ export function WritingApp() {
         setEditorOpen(false);
         setBetaOpen(false);
         setCritiqueOpen(false);
+        setCompareOpen(false);
         setInspectorOpen(false);
         setGoalsOpen(false);
         setResearchOpen(false);
@@ -187,6 +246,7 @@ export function WritingApp() {
         setEditorOpen(false);
         setBetaOpen(false);
         setCritiqueOpen(false);
+        setCompareOpen(false);
         setInspectorOpen(false);
         setNotesOpen(false);
         setResearchOpen(false);
@@ -196,6 +256,7 @@ export function WritingApp() {
       onToggleCritique: () => {
         if (critiqueOpen) {
           setCritiqueOpen(false);
+          setCompareOpen(false);
           return;
         }
         openCritique();
@@ -227,6 +288,7 @@ export function WritingApp() {
       onSave: saveNow,
       onChapterUp: () => selectAdjacentChapter("up"),
       onChapterDown: () => selectAdjacentChapter("down"),
+      onSplitChapter: () => splitChapterHere(),
     }),
     [
       toggleFocusMode,
@@ -241,6 +303,7 @@ export function WritingApp() {
       activeChapter,
       sceneFocus,
       inspectorSceneId,
+      splitChapterHere,
     ],
   );
 
@@ -272,6 +335,7 @@ export function WritingApp() {
     setEditorOpen(false);
     setBetaOpen(false);
     setCritiqueOpen(false);
+    setCompareOpen(false);
     setInspectorOpen(false);
     setResearchOpen(false);
     setEncyclopediaOpen(false);
@@ -306,6 +370,11 @@ export function WritingApp() {
   );
   const hasCritiqueReview = Boolean(
     (book.critique?.reviews ?? []).some(
+      (r) => r.chapterId === activeChapter.id,
+    ),
+  );
+  const hasCompareReview = Boolean(
+    (book.styleCompare?.reviews ?? []).some(
       (r) => r.chapterId === activeChapter.id,
     ),
   );
@@ -362,6 +431,7 @@ export function WritingApp() {
             setEditorOpen(false);
             setBetaOpen(false);
             setCritiqueOpen(false);
+            setCompareOpen(false);
             setInspectorOpen(false);
             setResearchOpen(false);
             setEncyclopediaOpen(false);
@@ -432,6 +502,7 @@ export function WritingApp() {
             setGoalsOpen(false);
             setBetaOpen(false);
             setCritiqueOpen(false);
+            setCompareOpen(false);
             setEditorOpen(true);
           }}
           className={hasEditorFlags || editorOpen ? "text-[var(--accent)]" : ""}
@@ -451,6 +522,7 @@ export function WritingApp() {
             setGoalsOpen(false);
             setEditorOpen(false);
             setCritiqueOpen(false);
+            setCompareOpen(false);
             setActiveReviewFlagId(null);
             setBetaOpen(true);
           }}
@@ -470,6 +542,25 @@ export function WritingApp() {
           title="Critique — checklist only, never rewrites (⌘⇧C)"
         >
           <ClipboardCheck className="h-4 w-4" strokeWidth={1.5} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Style compare"
+          onClick={() => {
+            if (compareOpen) {
+              setCompareOpen(false);
+              setActiveCompareFlagId(null);
+              return;
+            }
+            openCompare();
+          }}
+          className={
+            hasCompareReview || compareOpen ? "text-[var(--accent)]" : ""
+          }
+          title="Style compare — hard-learn a pasted excerpt, then compare this chapter"
+        >
+          <GitCompareArrows className="h-4 w-4" strokeWidth={1.5} />
         </Button>
         <Button
           variant="ghost"
@@ -520,6 +611,7 @@ export function WritingApp() {
           editorOpen ||
             betaOpen ||
             critiqueOpen ||
+            compareOpen ||
             inspectorOpen ||
             researchOpen ||
             encyclopediaOpen
@@ -532,6 +624,8 @@ export function WritingApp() {
           activeReviewFlagId={activeReviewFlagId}
           showReviewHighlights={editorOpen}
           reviewPassKind={reviewPassKind}
+          showCompareHighlights={compareOpen}
+          activeCompareFlagId={activeCompareFlagId}
           onMentionActivate={onMentionActivate}
         />
       </main>
@@ -566,6 +660,7 @@ export function WritingApp() {
         setEditorOpen(false);
         setBetaOpen(false);
         setCritiqueOpen(false);
+        setCompareOpen(false);
         setInspectorOpen(false);
         setResearchOpen(false);
         setEncyclopediaOpen(false);
@@ -613,6 +708,16 @@ export function WritingApp() {
         onClose={() => setCritiqueOpen(false)}
         editor={editor}
       />
+      <StyleComparePanel
+        open={compareOpen}
+        onClose={() => {
+          setCompareOpen(false);
+          setActiveCompareFlagId(null);
+        }}
+        editor={editor}
+        activeFlagId={activeCompareFlagId}
+        onActiveFlagChange={setActiveCompareFlagId}
+      />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
       <ExportDialog
         open={exportOpen}
@@ -631,7 +736,12 @@ export function WritingApp() {
         }}
       />
       <BackupDialog open={backupOpen} onOpenChange={setBackupOpen} />
-      <WordToolsHost editor={editor} />
+      <WordToolsHost
+        editor={editor}
+        onSplitChapter={splitChapterHere}
+        onMergeChapterUp={mergeChapterHere}
+        canMergeChapterUp={canMergeChapterUp}
+      />
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}

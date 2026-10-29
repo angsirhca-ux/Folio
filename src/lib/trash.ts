@@ -64,6 +64,11 @@ export function ensureBookTrash(
       memory: [],
       reviews: [],
     },
+    styleCompare: book.styleCompare ?? {
+      references: [],
+      reviews: [],
+      activeReferenceId: null,
+    },
     dump: book.dump ?? { pages: [], activePageId: "" },
   };
 }

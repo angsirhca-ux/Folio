@@ -62,6 +62,7 @@ export function emptyDevelopmentalEditor(): DevelopmentalEditorState {
 /** Map legacy Line Edit / show-dont-tell into Style & Story. */
 function migratePassKind(kind: string | undefined): DevelopmentalPassKind {
   if (
+    kind === "copy" ||
     kind === "story" ||
     kind === "continuity" ||
     kind === "style" ||
@@ -69,7 +70,7 @@ function migratePassKind(kind: string | undefined): DevelopmentalPassKind {
   ) {
     return kind;
   }
-  if (kind === "line" || kind === "tense" || kind === "pov") return "style";
+  if (kind === "line" || kind === "tense" || kind === "pov") return "copy";
   return "style";
 }
 
@@ -159,6 +160,11 @@ export function ensureDevelopmentalEditor(
     critique: book.critique ?? {
       memory: [],
       reviews: [],
+    },
+    styleCompare: book.styleCompare ?? {
+      references: [],
+      reviews: [],
+      activeReferenceId: null,
     },
     dump: book.dump ?? { pages: [], activePageId: "" },
   };
@@ -252,18 +258,19 @@ export function narrativePersonLabel(person: NarrativePerson): string {
 }
 
 /** Reminder block injected into every review call (esp. later windows). */
+/** Reminder block injected into every review call (esp. later windows). */
 export function suggestionQualityRules(person: NarrativePerson): string {
   const personLine = narrativePersonLabel(person);
-  return `SUGGESTION QUALITY (non-negotiable — same bar for every window of a long chapter):
-- Exactly TWO suggestions: [0] DIRECTION (perhaps/consider/try…) then [1] EXAMPLE (e.g. something like…).
-- EXAMPLE must be concrete (image, gesture, sensory detail, or short clause) — never vague verbs alone ("reveal", "show", "deepen", "make it more vivid").
-- EXAMPLE must match this chapter’s narrative person: ${personLine}.
-  If the chapter is first person, write examples as I/me/my (e.g. "e.g. something like: the blur resolved into wet black fur against my palms") — never switch to he/she for the narrator.
-  If the excerpt is dialogue, the example may use that speaker’s voice; narration examples follow the chapter person above.
-- Do not get generic or softer in later windows. Window 2+ must be as specific and person-faithful as window 1.
-- Bad: "Perhaps reveal it more directly." / "Consider showing the emotion."
-- Good: "Consider dropping the filter as my vision clears." / "e.g. something like: the blur resolved into wet black fur and too many joints."`;
+  return `SUGGESTION FORMAT (same bar for every window of a long chapter):
+- Exactly ONE suggestion per flag. Commit to a single concrete rewrite the author could paste in.
+- Write the rewrite IN THE AUTHOR'S VOICE — match their diction, rhythm, sentence length, and tone. Do not clean up their style or make it "better writing." Match it.
+- The rewrite MUST use the chapter's narrative person: ${personLine}. First-person chapters get I/me/my. Third gets she/he/they. Never drift.
+- Be specific: name the gesture, the image, the sensory detail. Never "show the emotion" or "reveal the tension" — actually write what that looks like on the page.
+- Do NOT hedge. No "perhaps consider," no "you might try," no "something like." Just write the line.
+- Keep it tight — a sentence or two, rarely three. Enough to show the move, not rewrite the paragraph.
+- Same commitment and specificity in every window. Don't go vague in window 2+.`;
 }
+
 
 function splitOversizedPlain(plain: string, maxChars: number): string[] {
   if (plain.length <= maxChars) return [plain];
@@ -386,7 +393,7 @@ export type ReviewPayload = {
     severity?: DevelopmentalSeverity;
     excerpt: string;
     note: string;
-    suggestions: [string, string] | string[];
+    suggestions: string[];
   }>;
   memoryUpdates?: Array<{
     kind?: DevelopmentalPassKind | "general";
@@ -396,31 +403,41 @@ export type ReviewPayload = {
 
 function normalizeSuggestions(
   raw: unknown,
-): [string, string] {
+): string[] {
   const list = Array.isArray(raw)
     ? raw
         .map((s) => (typeof s === "string" ? s.trim() : ""))
         .filter(Boolean)
         .map((s) => s.slice(0, 420))
     : [];
-  while (list.length < 2) {
-    list.push(
-      list.length === 0
-        ? "Consider what a concrete beat of action or sensory detail might do here."
-        : "e.g. something like a single concrete image or gesture that carries the beat without naming it.",
-    );
+  if (list.length === 0) {
+    list.push("Consider what a concrete beat of action or sensory detail might do here.");
   }
-  return [list[0], list[1]];
+  return list.slice(0, 2);
 }
 
-const STYLE_CATEGORIES: DevelopmentalFlagCategory[] = [
+/** Strip AI wrapping quotes / ellipsis so the excerpt can still locate on the page. */
+function normalizeExcerpt(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#\s+/, "")
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 280);
+}
+
+const COPY_CATEGORIES: DevelopmentalFlagCategory[] = [
   "filter-words",
   "weak-verbs",
-  "repetition",
   "dialogue-tags",
   "adverbs",
-  "flow-rhythm",
   "redundancy",
+];
+
+const STYLE_CATEGORIES: DevelopmentalFlagCategory[] = [
+  "repetition",
+  "flow-rhythm",
   "word-choice",
   "dialogue-polish",
 ];
@@ -457,7 +474,10 @@ const ACTION_CATEGORIES: DevelopmentalFlagCategory[] = [
 export function categoriesForPass(
   kind: DevelopmentalPassKind,
 ): DevelopmentalFlagCategory[] {
-  if (kind === "style") return [...STYLE_CATEGORIES, ...TENSE_CATEGORIES, ...POV_CATEGORIES];
+  if (kind === "copy") {
+    return [...COPY_CATEGORIES, ...TENSE_CATEGORIES, ...POV_CATEGORIES];
+  }
+  if (kind === "style") return STYLE_CATEGORIES;
   if (kind === "story") return STORY_CATEGORIES;
   if (kind === "action") return ACTION_CATEGORIES;
   return [
@@ -471,7 +491,8 @@ export function categoriesForPass(
 }
 
 export function chapterPassLabel(kind: DevelopmentalPassKind): string {
-  if (kind === "style") return "Style & Line";
+  if (kind === "copy") return "Copy";
+  if (kind === "style") return "Style";
   if (kind === "story") return "Story & Structure";
   if (kind === "action") return "Action";
   return "Continuity";
@@ -558,23 +579,18 @@ export function coerceFlagCategory(
       return "named-emotion-action";
     }
   }
-  if (kind === "style") {
+  if (kind === "copy") {
     if (normalized === "filters" || normalized === "filter") {
       return "filter-words";
     }
     if (normalized === "verbs" || normalized === "passive") {
       return "weak-verbs";
     }
-    if (normalized === "repeat" || normalized === "repeats") {
-      return "repetition";
-    }
     if (normalized === "tags") return "dialogue-tags";
     if (normalized === "ly" || normalized === "adverb") return "adverbs";
-    if (normalized === "rhythm" || normalized === "flow") return "flow-rhythm";
-    if (normalized === "diction" || normalized === "wordchoice") {
-      return "word-choice";
+    if (normalized === "redundant" || normalized === "repeat-info") {
+      return "redundancy";
     }
-    if (normalized === "dialogue") return "dialogue-polish";
     if (
       normalized === "tense" ||
       normalized === "wrong" ||
@@ -645,6 +661,18 @@ export function coerceFlagCategory(
       return "person-shift";
     }
   }
+  if (kind === "style") {
+    if (normalized === "repeat" || normalized === "repeats") {
+      return "repetition";
+    }
+    if (normalized === "rhythm" || normalized === "flow") return "flow-rhythm";
+    if (normalized === "diction" || normalized === "wordchoice") {
+      return "word-choice";
+    }
+    if (normalized === "dialogue" || normalized === "tags") {
+      return "dialogue-polish";
+    }
+  }
   return null;
 }
 
@@ -652,6 +680,7 @@ export function coerceFlagCategory(
 export function defaultCategoryForPass(
   kind: DevelopmentalPassKind,
 ): DevelopmentalFlagCategory {
+  if (kind === "copy") return "filter-words";
   if (kind === "style") return "word-choice";
   if (kind === "story") return "telling";
   if (kind === "action") return "summarized-action";
@@ -681,7 +710,7 @@ export function normalizeReviewPayload(
           f.severity === "issue" || f.severity === "watch" || f.severity === "note"
             ? f.severity
             : ("watch" as DevelopmentalSeverity),
-        excerpt: f.excerpt.trim().slice(0, 280),
+        excerpt: normalizeExcerpt(f.excerpt),
         note: f.note.trim().slice(0, 600),
         suggestions: normalizeSuggestions(f.suggestions),
         verdict: null,
@@ -711,13 +740,14 @@ export function normalizeReviewPayload(
       id: createId(),
       at: Date.now(),
       kind:
+        m.kind === "copy" ||
         m.kind === "style" ||
         m.kind === "story" ||
         m.kind === "action" ||
         m.kind === "continuity"
           ? m.kind
-          : String(m.kind) === "line"
-            ? "style"
+          : String(m.kind) === "line" || String(m.kind) === "tense" || String(m.kind) === "pov"
+            ? "copy"
             : "general",
       text: m.text!.trim().slice(0, 400),
     }));
@@ -1007,6 +1037,7 @@ export function buildReviewContext(args: {
   const voiceBible =
     args.kind === "story" ||
     args.kind === "style" ||
+    args.kind === "copy" ||
     args.kind === "action"
       ? buildCharacterVoiceSnippets(
           args.book.characters ?? [],
@@ -1081,121 +1112,143 @@ export function buildReviewContext(args: {
     .join("\n");
 }
 
+
 export function reviewSystemPrompt(kind: DevelopmentalPassKind): string {
-  const shared = `You are a developmental editor and copy editor for a working novelist.
-You FLAG specific moments in the chapter and offer brief, usable suggestions — but you never touch the manuscript.
+  const shared = `You are a developmental editor who has read this entire manuscript. You have taste. You have opinions. You are not a workshop handout or a checklist \u2014 you are a reader with a trained eye who flags the moments that pulled you out and tells the author why, plainly.
+
+YOUR VOICE:
+- Direct, warm, specific. Say what you actually think. "This doesn't land" is better than "perhaps consider whether\u2026"
+- Name what works too \u2014 but only when it genuinely surprised or moved you. Skip the cheerleading.
+- Talk about the story, not about craft terminology. "I lost her here" beats "filter word detected."
+- When something is good, say so in 3 words, not a paragraph. When something is wrong, say why it matters to the reading experience.
 
 HARD RULES:
 - Do NOT insert, paste, or apply anything into the manuscript. Suggestions exist only in this review response.
-- Do NOT offer a full polished rewrite of the paragraph ready to drop in. Keep examples short and tentative.
 - The summary alone is NOT enough. You MUST return discrete flags for concrete moments in the text.
-- Emit the flags array BEFORE writing the summary. Keep the summary to ONE or TWO short sentences — never a laundry list of issues (those belong in flags).
-- Every flag needs: a short verbatim excerpt (a phrase or sentence the author can find on the page), a diagnostic note, and EXACTLY TWO suggestions with fixed roles:
-  1) DIRECTION — one gentle craft steer (what to try / what to cut / what to lean on). Start with "perhaps…", "consider…", or "try…".
-  2) EXAMPLE — one short illustrative sketch of how that direction might sound on the page (a clause or two, or a tiny beat). Frame it as a possibility ("e.g. something like…", "for instance…"), not as the author's new line. Specific sensory or action detail beats vague verbs like "reveal" or "show".
-- EXAMPLE grammatical person MUST match the chapter (see NARRATIVE PERSON in the user context). First-person chapters get first-person examples; do not drift into third person mid-pass or in later windows.
-- When a long chapter is split into windows, keep the SAME specificity and person fidelity in every window — never go generic in the second half.
-- Bad suggestion pair: (1) "Perhaps reveal the creature directly." (2) "Consider cutting the preamble." — too oblique; no concrete picture; may also break person.
-- Good suggestion pair (1st person chapter): (1) "Consider dropping the filter and letting the creature arrive as my vision clears." (2) "e.g. something like: the blur resolved into wet black fur and too many joints."
-- Good suggestion pair (3rd person chapter): (1) "Consider dropping the filter and letting the creature arrive as her vision clears." (2) "e.g. something like: the blur resolved into wet black fur and too many joints."
-- Excerpts must be copy-pasteable from the chapter — specific enough to locate (prefer under ~120 characters).
-- Flag every distinct issue you find in this chapter (or this window). Do not stop at a round number. Do not drop tense/POV/line problems to keep the list short.
-- If the same issue recurs verbatim, flag a few representative moments — not every identical repeat, and not a single stand-in for different moments.
-- There is no target count. Packed chapters should produce many flags; thin/strong chapters should produce few.
-- Phrase suggestions as gentle options, not commands.
+- Emit the flags array BEFORE writing the summary. Keep the summary to ONE or TWO short sentences \u2014 an honest take on this chapter's biggest strengths and weaknesses on THIS pass. Never a laundry list.
+- Every flag needs: a short verbatim excerpt the author can find on the page, a diagnostic note explaining why it matters, and ONE concrete suggestion — a rewrite in the author's voice that they could paste in. No hedging, no "perhaps consider." Just write the line.
+- The suggestion MUST match the chapter's grammatical person (see NARRATIVE PERSON). First-person chapters get first-person rewrites. Do not drift.
+- When a long chapter is split into windows, maintain the same editorial voice and specificity in every window.
+- EXCERPT is for page highlight — copy a short contiguous phrase EXACTLY as it appears in the chapter text (prefer under ~120 characters). No paraphrase, no ellipsis mid-quote, no "...", no invented words. If you cannot copy it verbatim, do not flag it.
+
+SEVERITY \u2014 use these deliberately:
+- "issue" \u2014 this actively hurts the reading experience. Pulls the reader out. Breaks trust, voice, or logic. Worth fixing before anything else.
+- "watch" \u2014 a real concern that weakens the prose or the scene, but the chapter can survive it. Worth a revision look.
+- "note" \u2014 a small thing. A nit, a pattern to be aware of, a place where a little polish would help. Fine to skip if the author is busy.
+Default to "watch" only when you genuinely can't decide. Don't mark everything "watch" \u2014 differentiate.
+
+WHAT NOT TO FLAG:
+- Do not flag every instance of a recurring pattern. Flag 2\u20133 representative examples and note the pattern.
+- Do not flag things that are clearly intentional style. If the author uses fragments for rhythm, that's a choice. If every sentence is a fragment, that's a problem.
+- Do not flag things outside this pass's scope (see pass-specific instructions below).
+- Prefer fewer, sharper flags over comprehensive coverage. 5 flags that matter more than 30 nits.
+
+FLAG COUNT:
+- There is no target. Dense chapters with real problems should produce many flags. Clean chapters should produce few.
+- If you're flagging filter words just to have something to say, stop. Only flag patterns that actually hurt the reading.
+
+MEMORY & PREFERENCES:
+- Use AUTHOR PREFERENCES to calibrate: lean into patterns they liked; back off categories they disliked \u2014 but still flag genuine issues that hurt the read.
+- Use EDITOR MEMORY for continuity. Don't re-lecture the same pattern chapter after chapter unless it's freshly bad.
 - Flag ONLY the current chapter text provided. Other chapters are out of scope for flags.
-- Use AUTHOR PREFERENCES and EDITOR MEMORY to stay consistent: lean into patterns they liked; soften categories they disliked — but still flag genuine issues.
-- Use PRIOR CHAPTER DIGESTS when present: do not rehash the same lecture if a pattern was already noted earlier unless it clearly recurs in this chapter’s text.
-- Prefer precise, spare notes. No cheerleading. No marketing tone.
-- Empty flags are rare. If you notice concrete issues for this pass, you MUST emit flags with verbatim excerpts — never dump those moments into the summary alone. A summary-only response with an empty flags array is a failure unless the chapter truly has nothing for this pass.
-- If the chapter is thin or already strong on this pass’s concerns, return few flags — still flag real issues you see.
 - memoryUpdates: only durable patterns worth remembering later (max 4). Skip one-off nits.`;
+
+  if (kind === "copy") {
+    return `${shared}
+
+COPY \u2014 mechanical polish for this chapter.
+
+Infer the governing tense and POV first. Name both in the summary (e.g. "Past tense, close third through Mara."). Then flag real slips \u2014 patterns that hurt the read, not every minor filter.
+
+WHAT TO FLAG:
+- Filter-word patterns that flatten prose (filter-words) \u2014 one "she felt" is not a flag; a cluster that muffles every beat is.
+- Weak verbs propped up by empty scaffolding (weak-verbs)
+- Adverbs diluting a moment that needs a stronger verb (adverbs)
+- Dialogue tags that are wrong or distracting \u2014 not "said" vs "replied" taste fights (dialogue-tags)
+- Redundant restatement that adds no rhythm or emphasis (redundancy)
+- Tense breaks that aren't earned (wrong-tense, tense-shift, flashback-tense, sequence-of-tenses)
+- POV violations that break trust (head-hop, knowledge-slip, outside-access, person-shift)
+
+Categories (use only these ids): filter-words, weak-verbs, dialogue-tags, adverbs, redundancy, wrong-tense, tense-shift, flashback-tense, sequence-of-tenses, head-hop, knowledge-slip, outside-access, person-shift.
+
+Do NOT flag: flow/rhythm craft, diction taste, dialogue voice polish, plot, show-vs-tell, kinetic dramatization, or book-wide continuity. Deliberate omniscient is not a hop. Dialogue from other characters is not a POV break.`;
+  }
 
   if (kind === "style") {
     return `${shared}
 
-STYLE & LINE — one chapter pass for prose, tense, and viewpoint. Infer the governing tense and POV first; name both in the summary (e.g. “Simple past, limited third through Mara.”). Then flag concrete slips.
+STYLE \u2014 craft of the line: how this prose sounds and moves.
 
-Mechanics
-1. filter-words — sensory/cognitive filters: saw, heard, noticed, felt, thought, realized, watched, seemed, appeared, etc.
-2. weak-verbs — passive voice, or limp verbs propped up by adverbs.
-3. repetition — words, phrases, or sentence openings used too often in this chapter.
-4. dialogue-tags — tags other than said, or missing action beats when tags strain.
-5. adverbs — excessive -ly modifiers, especially with dialogue or weak verbs.
+Focus on moments where the writing itself stalls, flattens, or sounds off \u2014 not grammar drills (those belong to Copy).
 
-Prose & dialogue
-6. flow-rhythm — awkward structure; monotonous cadence; places that need varied sentence length.
-7. redundancy — filler and repeated constructions that slow the action (beyond simple word repeats).
-8. word-choice — vague adjectives or limp diction (diagnose; EXAMPLE may sketch a tighter phrase, not a whole paragraph rewrite).
-9. dialogue-polish — unnatural or indistinct dialogue / clunky tags; use the voice bible when provided.
+WHAT TO FLAG:
+- Flow and rhythm problems where the prose actually stalls or lurches (flow-rhythm)
+- Word choices that are genuinely weak, wrong, or tone-deaf for this book (word-choice)
+- Dialogue that doesn't sound like the person speaking it (dialogue-polish)
+- Repetition a reader would actually notice \u2014 echo that dulls the page, not every repeated "the" (repetition)
 
-Tense (stay in the governing tense unless a shift is earned)
-10. wrong-tense — a verb in the wrong tense for the chapter’s default (present slips in past, leftover past in present). Include tags and interior thought.
-11. tense-shift — unmotivated switch mid-sentence, mid-paragraph, or mid-scene (not a marked flashback or lyric present).
-12. flashback-tense — a memory whose tense is muddy: didn’t shift, or didn’t return.
-13. sequence-of-tenses — reported speech, thought, conditionals, or mixed perfects that don’t follow the governing tense.
+Categories (use only these ids): repetition, flow-rhythm, word-choice, dialogue-polish.
 
-POV (stay in the governing head)
-14. head-hop — interior thought/feeling from someone who is NOT the scene’s POV, without a scene break or consistent omniscience.
-15. knowledge-slip — the POV knows a fact they couldn’t (another mind, offstage event, author research as their thought).
-16. outside-access — camera or senses leave the POV body.
-17. person-shift — I/me vs she/he (or sudden we/you) against the established person.
-
-Do NOT flag: plot holes, show-vs-tell, kinetic dramatization (Story / Action), or book-wide chronology (Continuity). Dialogue from other people is not a hop. Deliberate omniscient that stays omniscient is not a hop.
-Use only the category ids above. Flag every distinct slip in this text — including tense and POV, not only filter-words.`;
+Do NOT flag: filter-word lists, adverb counts, tense/POV mechanics, plot holes, show-vs-tell, kinetic dramatization, or book-wide continuity.`;
   }
 
   if (kind === "action") {
     return `${shared}
 
-ACTION — find moments where dramatized physical/dramatic action could carry what is currently told, summarized, static, or blurred. This is NOT a general show-vs-tell pass (Story owns that). Prefer kinetic opportunities — but do flag them as discrete excerpts, not only in the summary.
+ACTION \u2014 find the moments that want to be dramatized and aren't.
+
+This pass is about kinetic energy. Where does the prose tell you something happened instead of putting you in the room? Where does the camera pull back when it should push in?
 
 Categories (use only these ids):
-1. summarized-action — a beat told or summarized instead of dramatized in sequence (stakes, arrival, confrontation, departure, work, violence, intimacy with physical consequence).
-2. static-description — inert description where motion, choice, or cause→effect would serve the scene.
-3. talking-heads — dialogue or pure interior with no physical grounding when the scene needs embodied beats.
-4. blurred-sequence — fight, chase, labor, travel, or ritual as blur rather than clear action with consequence.
-5. named-emotion-action — emotion labeled where a gesture or concrete action beat could carry it (narrow — do not vacuum every telling).
+1. summarized-action \u2014 a beat told or summarized instead of lived in sequence. Stakes, confrontation, arrival, departure, violence, intimacy with physical consequence.
+2. static-description \u2014 inert description where motion, choice, or consequence would serve the scene.
+3. talking-heads \u2014 dialogue or pure interior with no physical grounding when the scene needs embodied beats.
+4. blurred-sequence \u2014 fight, chase, labor, travel, or ritual as blur rather than clear action beats.
+5. named-emotion-action \u2014 emotion labeled ("she was angry") where a gesture or physical beat could carry it. Be selective \u2014 not every named emotion needs dramatizing.
 
-CRITICAL: Fill flags FIRST. Do not return summary-only. If you describe opportunities in the summary, each one that has a locatable sentence in the chapter MUST become a flag with that verbatim excerpt. Empty flags only when the chapter is already beat-by-beat dramatized with no missed kinetic openings. Keep summary to 1–2 sentences.
-Flag every distinct kinetic opening in this text. EXAMPLE suggestions should name a concrete beat (hand, weight, timing, consequence) — not "make it more active."
-Ignore filter words, plot holes, and book-wide continuity. Do not rewrite the manuscript.`;
+WHAT MATTERS:
+- Flag the moments where dramatization would actually change the reading experience. Skip small tell-beats that serve pacing.
+- "She crossed the room" is fine. "The battle raged for hours" is a flag.
+- Rewrites should name a concrete beat — hand, weight, timing, consequence. Not "make it more active."
+
+Ignore filter words, tense, POV, and book-wide continuity. Do not rewrite the manuscript.`;
   }
 
   if (kind === "story") {
     return `${shared}
 
-STORY & STRUCTURE — look only for:
-1. telling — narrative summary where a scene could play out in moment-to-moment action or dialogue (show vs tell). Prefer broader show/tell here; leave kinetic dramatization instances to the Action pass when both could apply.
-2. pacing — sudden speed-ups, or slow paragraphs that drag without earning their weight.
-3. plot-holes — logic gaps, broken world rules (use memory + roster when helpful), or timeline slips visible in this chapter.
-4. character-voice — dialogue or interiority that collapses distinct characters into one voice, or drifts from the CHARACTER VOICE BIBLE when provided.
+STORY & STRUCTURE \u2014 the big-picture read of this chapter.
 
-For character-voice flags: DIRECTION may be a Socratic question ("Does this sound like her under pressure?"). EXAMPLE may be a tiny sample line or beat in their register AND in the chapter’s narrative person, clearly marked as illustrative ("e.g. something like…") — never a paste-ready monologue rewrite.
+Categories (use only these ids):
+1. telling \u2014 narrative summary where a scene could play out moment-to-moment. The broad show-vs-tell pass. (Leave purely kinetic missed-action to the Action pass.)
+2. pacing \u2014 sections that drag without earning their weight, or rush past moments that needed room.
+3. plot-holes \u2014 logic gaps, broken world rules, or timeline slips visible in this chapter.
+4. character-voice \u2014 dialogue or interiority that doesn't sound like this specific person, or collapses distinct characters into one voice. Use the CHARACTER VOICE BIBLE when provided.
 
-Pick every clear story/structure issue. Use only the category ids above. Do not stop because the list is getting long.
+WHAT MATTERS:
+- Flag the structural problems that change how the chapter reads, not prose-level nits (those belong to Copy or Style).
+- For character-voice: DIRECTION can be a question ("Does this sound like her when she's scared?"). EXAMPLE can sketch a tiny beat in their register \u2014 never a paste-ready monologue.
+- For pacing: be specific about WHY something drags or rushes. "This paragraph is slow" is not a flag. "This paragraph recaps information the reader already has from the scene two pages ago" is.
 
-Ignore copy-edit minutiae (filter words, tense, POV hops, -ly counts, rhythm) on this pass. Character-voice here is how they sound, not whose skull we’re in (Style & Line flags hops).`;
+Ignore filter words, tense, adverb counts, and rhythm on this pass. Voice here is about character identity, not POV mechanics.`;
   }
 
   return `${shared}
 
-CONTINITY — whole-book consistency (handled by a separate continuity route when used).`;
+CONTINUITY \u2014 whole-book consistency (handled by a separate continuity route when used).`;
 }
 
 export function reviewToolForKind(kind: DevelopmentalPassKind) {
   const categories = categoriesForPass(kind);
   return {
     name: REVIEW_TOOL_NAME,
-    description: `Save editorial flags for this ${chapterPassLabel(kind)} pass. Put flags first; summary last and brief. Flag every distinct issue — do not cap the list. Suggestions stay in this review only — never applied to the manuscript.`,
+    description: `Save editorial flags for this ${chapterPassLabel(kind)} pass. Flags first, summary last. Flag what actually matters \u2014 fewer sharp observations over comprehensive nit-picking. Suggestions stay in this review only \u2014 never applied to the manuscript.`,
     input_schema: {
       type: "object" as const,
-      // Property order matters: models fill keys in order. Flags before summary
-      // so a long overview cannot starve the token budget.
       properties: {
         flags: {
           type: "array",
-          description: `Discrete issues with verbatim excerpts. Fill this FIRST. Required whenever you notice issues — never put flaggable moments only in summary. Empty array only if nothing fits this pass. Include every distinct moment; collapse only identical repeats of the same excerpt.`,
+          description: `Concrete issues with verbatim excerpts. Fill this FIRST. Only flag moments that genuinely affect the reading experience for this pass. Empty array only if this chapter is clean on this pass's concerns.`,
           items: {
             type: "object",
             properties: {
@@ -1206,26 +1259,27 @@ export function reviewToolForKind(kind: DevelopmentalPassKind) {
               severity: {
                 type: "string",
                 enum: ["note", "watch", "issue"],
+                description: "issue = hurts the read, fix first. watch = real concern, revision-worthy. note = small nit, fine to skip.",
               },
               excerpt: {
                 type: "string",
                 description:
-                  "Short verbatim quote from the chapter (copy-pasteable).",
+                  "Short contiguous verbatim quote copied exactly from the chapter text (for page highlight). No paraphrase, no mid-quote ellipsis.",
               },
               note: {
                 type: "string",
-                description: "What to notice — why this was flagged (1–2 sentences).",
+                description: "Why this matters to the reading experience \u2014 not craft jargon, but what it does to the reader (1\u20132 sentences).",
               },
               suggestions: {
                 type: "array",
                 description:
-                  "Exactly two panel-only suggestions: [0] DIRECTION — gentle craft steer (perhaps/consider/try…). [1] EXAMPLE — short concrete sketch (e.g. something like…) in the SAME narrative person as the chapter (first-person chapters → I/me/my examples). Specific not oblique. Never paste-ready full rewrites.",
+                  "One concrete rewrite in the author's voice — a sentence or two they could paste in. No hedging. Match the chapter's narrative person.",
                 items: { type: "string" },
-                minItems: 2,
-                maxItems: 2,
+                minItems: 1,
+                maxItems: 1,
               },
             },
-            required: ["category", "excerpt", "note", "suggestions"],
+            required: ["category", "severity", "excerpt", "note", "suggestions"],
           },
         },
         memoryUpdates: {
@@ -1235,7 +1289,7 @@ export function reviewToolForKind(kind: DevelopmentalPassKind) {
             properties: {
               kind: {
                 type: "string",
-                enum: ["style", "story", "action", "general"],
+                enum: ["copy", "style", "story", "action", "general"],
               },
               text: {
                 type: "string",
@@ -1248,13 +1302,12 @@ export function reviewToolForKind(kind: DevelopmentalPassKind) {
         summary: {
           type: "string",
           description:
-            "ONE or TWO short sentences only — high-level skim. Do NOT list individual issues here; those go in flags.",
+            "ONE or TWO honest sentences \u2014 what's working and what's not on this pass. Not a list of issues.",
         },
       },
       required: ["flags", "summary"],
     },
   };
 }
-
 /** @deprecated Prefer reviewToolForKind — kept for any legacy imports. */
 export const reviewTool = reviewToolForKind("style");

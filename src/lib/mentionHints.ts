@@ -79,9 +79,23 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const phraseRegexCache = new Map<string, RegExp>();
+
 function phraseRegex(phrase: string): RegExp {
+  const cached = phraseRegexCache.get(phrase);
+  if (cached) {
+    cached.lastIndex = 0;
+    return cached;
+  }
   const escaped = escapeRegExp(phrase);
-  return new RegExp(`(?<![\\p{L}])${escaped}(?![\\p{L}])`, "giu");
+  const re = new RegExp(`(?<![\\p{L}])${escaped}(?![\\p{L}])`, "giu");
+  phraseRegexCache.set(phrase, re);
+  // Bound cache growth for long sessions with many renamed bible entries.
+  if (phraseRegexCache.size > 400) {
+    const first = phraseRegexCache.keys().next().value;
+    if (first != null) phraseRegexCache.delete(first);
+  }
+  return re;
 }
 
 function overlaps(

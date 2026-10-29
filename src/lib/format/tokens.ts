@@ -105,6 +105,21 @@ h1 + p, h2 + p, h3 + p, .scene-break + p, blockquote + p, .front-matter + p {
   text-indent: 0;
 }
 
+${
+  preset === "reading"
+    ? `/* Drop cap — first letter after the chapter title (matches the manuscript) */
+h1 + p:not([data-text-align="center"]):not([data-text-align="right"]):not(.scene-break)::first-letter {
+  font-family: ${t.headingFontFamily};
+  float: left;
+  font-size: 3.4em;
+  line-height: 0.8;
+  padding: 0.06em 0.1em 0 0;
+  color: ${t.accent};
+  font-weight: normal;
+}
+`
+    : ""
+}
 strong, b { font-weight: bold; }
 em, i { font-style: italic; }
 
@@ -115,6 +130,20 @@ blockquote {
 }
 
 blockquote p { text-indent: 0; }
+
+p[data-text-align="center"],
+p[style*="text-align: center"] {
+  text-align: center !important;
+  text-align-last: center !important;
+  text-indent: 0 !important;
+}
+
+p[data-text-align="right"],
+p[style*="text-align: right"] {
+  text-align: right !important;
+  text-align-last: right !important;
+  text-indent: 0 !important;
+}
 
 .scene-break {
   display: block;
@@ -136,6 +165,21 @@ blockquote p { text-indent: 0; }
   letter-spacing: normal;
   margin: 1.25em 0 !important;
   color: transparent;
+}
+
+.cover-page {
+  margin: 0;
+  padding: 0;
+  text-align: center;
+}
+
+.cover-page img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 100vh;
+  margin: 0 auto;
+  object-fit: contain;
 }
 
 .title-page {

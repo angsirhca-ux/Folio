@@ -2,6 +2,8 @@
 
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  AlignCenter,
+  AlignLeft,
   Bold,
   Italic,
   Heading1,
@@ -98,6 +100,27 @@ export function Toolbar({ editor, visible }: ToolbarProps) {
             onClick={() => editor.chain().focus().toggleBlockquote().run()}
           >
             <Quote className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </ToolButton>
+          <div className="mx-1 h-4 w-px bg-[var(--border)]" />
+          <ToolButton
+            label="Align left"
+            active={
+              editor.isActive({ textAlign: "left" }) ||
+              (!editor.isActive({ textAlign: "center" }) &&
+                !editor.isActive({ textAlign: "right" }) &&
+                !editor.isActive({ textAlign: "justify" }) &&
+                editor.isActive("paragraph"))
+            }
+            onClick={() => editor.chain().focus().unsetTextAlign().run()}
+          >
+            <AlignLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </ToolButton>
+          <ToolButton
+            label="Center — POV name or ornament"
+            active={editor.isActive({ textAlign: "center" })}
+            onClick={() => editor.chain().focus().setTextAlign("center").run()}
+          >
+            <AlignCenter className="h-3.5 w-3.5" strokeWidth={1.75} />
           </ToolButton>
           <div className="mx-1 h-4 w-px bg-[var(--border)]" />
           <ToolButton

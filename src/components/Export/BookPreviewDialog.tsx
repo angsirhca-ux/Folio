@@ -49,7 +49,7 @@ export function BookPreviewDialog({
   }, [activeId]);
 
   const presetLabel =
-    options.preset === "submission" ? "Submission draft" : "Reading copy";
+    options.preset === "submission" ? "Submission draft" : "Self-publish";
 
   return (
     <AnimatePresence>

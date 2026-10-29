@@ -1,5 +1,7 @@
 import { Node, mergeAttributes, type Editor } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, type Transaction } from "@tiptap/pm/state";
+import { ReplaceStep } from "@tiptap/pm/transform";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -161,19 +163,30 @@ export const SceneBreak = Node.create({
     const sceneBreakType = this.type;
     return [
       new Plugin({
-        appendTransaction: (_transactions, _oldState, newState) => {
+        appendTransaction: (transactions, _oldState, newState) => {
+          // Selection-only clicks must stay cheap — never scan the chapter.
+          if (!transactions.some((tr) => tr.docChanged)) return null;
+
           const paragraph = newState.schema.nodes.paragraph;
           if (!paragraph || !sceneBreakType) return null;
 
+          const candidates = paragraphPositionsNearChanges(
+            transactions,
+            newState.doc,
+            newState.selection.from,
+          );
+          if (candidates.length === 0) return null;
+
           const replacements: { from: number; to: number }[] = [];
-          newState.doc.descendants((node, pos) => {
-            if (
-              node.type === paragraph &&
-              isSceneBreakParagraphText(node.textContent)
-            ) {
+          for (const pos of candidates) {
+            const node = newState.doc.nodeAt(pos);
+            if (!node || node.type !== paragraph) continue;
+            // Scene-break patterns are tiny — skip normal prose paragraphs.
+            if (node.content.size > 16) continue;
+            if (isSceneBreakParagraphText(node.textContent)) {
               replacements.push({ from: pos, to: pos + node.nodeSize });
             }
-          });
+          }
           if (replacements.length === 0) return null;
 
           const tr = newState.tr;
@@ -188,6 +201,42 @@ export const SceneBreak = Node.create({
   },
 });
 
+/** Paragraph start positions that could have become `* * *` this edit. */
+function paragraphPositionsNearChanges(
+  transactions: readonly Transaction[],
+  doc: ProseMirrorNode,
+  selectionPos: number,
+): number[] {
+  const positions = new Set<number>();
+
+  const addParagraphAt = (pos: number) => {
+    const clamped = Math.max(1, Math.min(pos, doc.content.size));
+    try {
+      const $pos = doc.resolve(clamped);
+      for (let d = $pos.depth; d > 0; d -= 1) {
+        if ($pos.node(d).type.name === "paragraph") {
+          positions.add($pos.before(d));
+          return;
+        }
+      }
+    } catch {
+      // ignore out-of-range resolves during rapid edits
+    }
+  };
+
+  addParagraphAt(selectionPos);
+
+  for (const tr of transactions) {
+    if (!tr.docChanged) continue;
+    for (const step of tr.steps) {
+      if (!(step instanceof ReplaceStep)) continue;
+      addParagraphAt(tr.mapping.map(step.from, -1));
+      addParagraphAt(tr.mapping.map(step.from, 1));
+    }
+  }
+
+  return [...positions];
+}
 function tryInsertSceneBreak(editor: Editor): boolean {
   const { state } = editor;
   const { $from, empty } = state.selection;

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowRightLeft,
+  ArrowUpToLine,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -32,6 +33,7 @@ export function ChapterSidebar() {
     addChapter,
     renumberChapters,
     deleteChapter,
+    mergeChapterUp,
     moveChapterToBook,
     updateChapterTitle,
     moveChapter,
@@ -308,6 +310,24 @@ export function ChapterSidebar() {
                           className="mr-0.5 rounded p-1 opacity-0 transition-opacity duration-300 group-hover:opacity-60 hover:!opacity-100"
                         >
                           <ArrowRightLeft
+                            className="h-3.5 w-3.5 text-[var(--ink-muted)]"
+                            strokeWidth={1.5}
+                          />
+                        </button>
+                      ) : null}
+
+                      {canMoveUp ? (
+                        <button
+                          type="button"
+                          aria-label={`Merge ${chapter.title} into the chapter above`}
+                          title="Merge into the chapter above — its prose is appended, its title line goes away"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            mergeChapterUp(chapter.id);
+                          }}
+                          className="mr-0.5 rounded p-1 opacity-0 transition-opacity duration-300 group-hover:opacity-60 hover:!opacity-100"
+                        >
+                          <ArrowUpToLine
                             className="h-3.5 w-3.5 text-[var(--ink-muted)]"
                             strokeWidth={1.5}
                           />

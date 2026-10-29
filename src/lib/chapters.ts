@@ -37,6 +37,14 @@ export function stripChapterMetadataFromBook(
           memory: book.critique.memory.filter((m) => m.chapterId !== chapterId),
         }
       : book.critique,
+    styleCompare: book.styleCompare
+      ? {
+          ...book.styleCompare,
+          reviews: book.styleCompare.reviews.filter(
+            (r) => r.chapterId !== chapterId,
+          ),
+        }
+      : book.styleCompare,
   };
 }
 

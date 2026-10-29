@@ -10,6 +10,7 @@ import {
   CircleCheck,
   Feather,
   Loader2,
+  PencilLine,
   Pin,
   ScanSearch,
   Waypoints,
@@ -237,6 +238,7 @@ function aiAbortErrorMessage(err: unknown): string {
 }
 
 const PASS_TABS: DevelopmentalPassKind[] = [
+  "copy",
   "style",
   "story",
   "action",
@@ -246,7 +248,13 @@ const PASS_TABS: DevelopmentalPassKind[] = [
 const SEVERITY_LABEL: Record<DevelopmentalSeverity, string> = {
   note: "Note",
   watch: "Watch",
-  issue: "Issue",
+  issue: "Critical",
+};
+
+const SEVERITY_COLOR: Record<DevelopmentalSeverity, string> = {
+  issue: "text-[#B83A3A]",
+  watch: "text-[#C27A2A]",
+  note: "text-[#3A7A4A]",
 };
 
 export function DevelopmentalPanel({
@@ -568,7 +576,7 @@ export function DevelopmentalPanel({
                     Runs
                   </span>
                   <span className="mt-0.5 block truncate font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
-                    Style & Line · Story · Action · Continuity
+                    Copy · Style · Story · Action · Continuity
                   </span>
                 </span>
                 <ChevronDown
@@ -592,12 +600,29 @@ export function DevelopmentalPanel({
                   >
                     <p className="mt-3 font-[family-name:var(--font-ui)] text-xs leading-relaxed text-[var(--ink-muted)]">
                       Suggestions stay here — pin a try-next into private notes,
-                      ✓/✕ teaches the next run. Four jobs, not a checklist:
-                      line (including tense and POV), story, action, then
-                      book-wide continuity.
+                      ✓/✕ teaches the next run. Five jobs: copy (mechanics,
+                      tense, POV), style (craft of the line), story, action,
+                      then book-wide continuity.
                     </p>
 
                     <div className="mt-3 grid gap-2">
+                      <PassButton
+                        kind="copy"
+                        icon={
+                          <PencilLine
+                            className="h-3.5 w-3.5"
+                            strokeWidth={1.5}
+                          />
+                        }
+                        busy={busyKind === "copy"}
+                        elapsedSec={busyKind === "copy" ? busyElapsedSec : 0}
+                        progress={busyKind === "copy" ? busyProgress : null}
+                        disabled={
+                          busyKind != null || claude?.configured === false
+                        }
+                        configured={claude?.configured ?? null}
+                        onClick={() => void runPass("copy")}
+                      />
                       <PassButton
                         kind="style"
                         icon={
@@ -694,13 +719,15 @@ export function DevelopmentalPanel({
                       : "text-[var(--ink-faint)] hover:text-[var(--ink-muted)]",
                   )}
                 >
-                  {kind === "style"
-                    ? "Style & Line"
-                    : kind === "story"
-                      ? "Story"
-                      : kind === "action"
-                        ? "Action"
-                        : "Continuity"}
+                  {kind === "copy"
+                    ? "Copy"
+                    : kind === "style"
+                      ? "Style"
+                      : kind === "story"
+                        ? "Story"
+                        : kind === "action"
+                          ? "Action"
+                          : "Continuity"}
                 </button>
               ))}
               <button
@@ -865,23 +892,21 @@ export function DevelopmentalPanel({
                     {viewKind === "continuity"
                       ? "No continuity pass yet"
                       : anyPassForChapter
-                        ? `No ${
-                            viewKind === "style"
-                              ? "style & line"
-                              : viewKind === "action"
-                                ? "action"
-                                : "story"
-                          } pass yet`
+                        ? `No ${DEVELOPMENTAL_PASS_META[viewKind].label.toLowerCase()} pass yet`
                         : "Ready when you are"}
                   </p>
                   <p className="mx-auto mt-2 max-w-[16rem] font-[family-name:var(--font-ui)] text-sm leading-relaxed text-[var(--ink-muted)]">
                     {viewKind === "continuity"
                       ? "Run Continuity to scan the whole manuscript for name slips, cast gaps, place jumps, and timeline cracks — flags only."
-                      : viewKind === "style"
-                        ? "Run Style & Line on this chapter for mechanics, rhythm, diction, and dialogue polish — flags only, never rewrites."
-                        : viewKind === "action"
-                          ? "Run Action to highlight moments that want dramatized doing — flags and try-nexts only, never rewrites."
-                          : "Expand Runs above, then start Style, Story, or Action. The editor will flag issues without touching your words."}
+                      : viewKind === "copy"
+                        ? "Run Copy for mechanical polish — filters, weak verbs, tense slips, and POV hops. Flags and rewrites stay in the panel."
+                        : viewKind === "style"
+                          ? "Run Style for craft of the line — flow, diction, dialogue polish, and noticeable repetition."
+                          : viewKind === "action"
+                            ? "Run Action to highlight moments that want dramatized doing — flags and try-nexts only, never rewrites."
+                            : viewKind === "story"
+                              ? "Run Story for telling vs showing, pacing, plot holes, and character voice."
+                              : "Expand Runs above, then start Copy, Style, Story, or Action. The editor will flag issues without touching your words."}
                   </p>
                   {!passesOpen ? (
                     <button
@@ -941,7 +966,7 @@ function FlagCard({
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.14em] text-[var(--ink-faint)]">
+        <span className={cn("font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.14em]", SEVERITY_COLOR[flag.severity])}>
           {SEVERITY_LABEL[flag.severity]}
           {chapterLabel ? ` · ${chapterLabel}` : ""}
         </span>
@@ -1021,7 +1046,7 @@ function FlagCard({
       {(flag.suggestions?.length ?? 0) > 0 ? (
         <div className="mt-3 rounded-lg border border-[rgba(45,42,38,0.06)] bg-[rgba(247,243,234,0.45)] px-3 py-3">
           <p className="font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
-            Suggestions · panel only
+            Rewrite · panel only
           </p>
           <ol className="mt-2 space-y-2.5">
             {(flag.suggestions ?? []).slice(0, 2).map((s, i) => {
@@ -1029,7 +1054,6 @@ function FlagCard({
               const pinKey = `${flag.id}:pin:${i}`;
               const selected = activeSuggestionKey === key;
               const pinned = pinFlashKey === pinKey;
-              const roleLabel = i === 0 ? "Direction" : "Example";
               return (
                 <li key={key} className="flex gap-1">
                   <button
@@ -1042,10 +1066,7 @@ function FlagCard({
                         : "text-[var(--ink-muted)] hover:bg-[rgba(45,42,38,0.04)] hover:text-[var(--ink)]",
                     )}
                   >
-                    <span className="w-16 shrink-0 pt-0.5 font-[family-name:var(--font-ui)] text-[0.58rem] uppercase tracking-[0.14em] text-[var(--ink-faint)]">
-                      {roleLabel}
-                    </span>
-                    <span className={i === 1 ? "italic text-[var(--ink)]" : undefined}>
+                    <span className="italic text-[var(--ink)]">
                       {s}
                     </span>
                   </button>

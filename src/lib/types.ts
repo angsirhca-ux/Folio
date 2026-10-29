@@ -611,6 +611,11 @@ export interface Book {
    */
   critique: CritiqueState;
   /**
+   * Style Compare — pasted reference excerpts + hard-learned profiles,
+   * then chapter compares. Suggestions stay panel-only.
+   */
+  styleCompare: StyleCompareState;
+  /**
    * Working dump — free pages for scraps, spare scenes, name lists,
    * and anything not yet sorted into the manuscript or wiki.
    */
@@ -637,6 +642,8 @@ export interface Book {
   goals: BookGoals;
   /** Dedication, copyright, epigraph — rendered when compile toggles are on. */
   frontMatter?: BookFrontMatter;
+  /** Self-pub metadata — cover, ISBN, blurb for EPUB / storefronts. */
+  publish?: BookPublishMeta;
   /** Last-used compile & export options for this book. */
   compileSettings?: BookCompileSettings;
   activeChapterId: string;
@@ -652,6 +659,32 @@ export interface BookFrontMatter {
   epigraphAttribution?: string;
 }
 
+/**
+ * Self-publishing metadata — EPUB package fields + optional cover.
+ * Cover is a compressed data URL (JPEG) for local library storage.
+ */
+export interface BookPublishMeta {
+  /** Store blurb / description — also used on the print back cover. */
+  description?: string;
+  isbn?: string;
+  publisher?: string;
+  /** BCP 47 language tag — default en. */
+  language?: string;
+  /** Front cover art as data URL (JPEG/PNG). */
+  coverImage?: string;
+  coverName?: string;
+  /**
+   * Full wrap flat (back+spine+front) from Canva / BookBrush / a designer.
+   * When set, cover-wrap export places this across the sheet instead of compositing.
+   */
+  coverWrapImage?: string;
+  coverWrapName?: string;
+  /** White or cream stock — affects spine width. */
+  paper?: "white" | "cream";
+  /** Override estimated paperback page count for spine width. */
+  pageCount?: number;
+}
+
 /** Persisted subset of compile options (chapter selection refreshed at export time). */
 export interface BookCompileSettings {
   preset?: "reading" | "submission";
@@ -661,6 +694,14 @@ export interface BookCompileSettings {
   includeDedication?: boolean;
   includeCopyright?: boolean;
   includeEpigraph?: boolean;
+  /** Print PDF trim — ignored by EPUB/DOCX/TXT. */
+  trimSize?: "5x8" | "5.5x8.5" | "6x9";
+  /** Running header (author / title) on PDF body pages. */
+  runningHeaders?: boolean;
+  /** Extend print PDF pages with 0.125″ bleed. */
+  bleed?: boolean;
+  /** Crop / trim marks outside the bleed (PDF interior + cover wrap). */
+  cropMarks?: boolean;
 }
 
 /** Corkboard geography for the book — presentation layer over Locations. */
@@ -767,7 +808,12 @@ export interface StoryMapRegion {
 }
 
 /** Editorial passes — chapter craft vs book-wide continuity. */
-export type DevelopmentalPassKind = "style" | "story" | "action" | "continuity";
+export type DevelopmentalPassKind =
+  | "copy"
+  | "style"
+  | "story"
+  | "action"
+  | "continuity";
 
 export type DevelopmentalFlagCategory =
   | "filter-words"
@@ -805,7 +851,7 @@ export type DevelopmentalFlagCategory =
 
 export type DevelopmentalSeverity = "note" | "watch" | "issue";
 
-/** A single observation — quote + note + two panel-only suggestions. */
+/** A single observation — quote + note + a concrete rewrite suggestion. */
 export interface DevelopmentalFlag {
   id: string;
   category: DevelopmentalFlagCategory;
@@ -814,12 +860,8 @@ export interface DevelopmentalFlag {
   excerpt: string;
   /** What to notice — diagnostic framing. */
   note: string;
-  /**
-   * Exactly two panel-only suggestions:
-   * [0] direction (gentle craft steer), [1] short illustrative example.
-   * Never inserted into the manuscript.
-   */
-  suggestions: [string, string];
+  /** Panel-only rewrite suggestion(s) in the author's voice. Never inserted into the manuscript. */
+  suggestions: string[];
   /** Author reaction — kept on the card until closed. */
   verdict?: "liked" | "disliked" | null;
   /** Hidden from the panel and manuscript highlights when true. */
@@ -1048,6 +1090,93 @@ export interface CritiqueState {
   reviews: CritiqueReview[];
 }
 
+/**
+ * Style Compare — hard-learn a pasted reference excerpt, then compare
+ * the author's chapter to that voice. Suggestions stay panel-only.
+ */
+export interface StyleProfile {
+  summary: string;
+  sentenceRhythm: string;
+  diction: string;
+  povAndTense: string;
+  dialogue: string;
+  /** Concrete habits with short quotes from the paste. */
+  signatureMoves: string[];
+  /** What not to invent beyond the excerpt. */
+  avoidGeneralities: string;
+}
+
+export interface StyleReferenceExcerpt {
+  id: string;
+  /** Where in the book this came from — e.g. "Opening", "Ch 12", "Ending". */
+  label: string;
+  text: string;
+}
+
+export interface StyleReference {
+  id: string;
+  title: string;
+  author?: string;
+  /**
+   * Joined paste used for learn/compare. Kept in sync with `excerpts`
+   * (or a single blob for legacy references).
+   */
+  sourceText: string;
+  /** Separate chapter/area pastes from different parts of the reference book. */
+  excerpts: StyleReferenceExcerpt[];
+  wordCount: number;
+  createdAt: number;
+  updatedAt: number;
+  /** Filled after a Learn pass. */
+  profile?: StyleProfile | null;
+}
+
+export interface StyleCompareContrast {
+  dimension: string;
+  referenceDoes: string;
+  youDo: string;
+}
+
+export interface StyleCompareFlag {
+  id: string;
+  excerpt: string;
+  /** Short diagnosis — who is soft / what energy is missing. */
+  note: string;
+  /**
+   * Whose beat this is across both books, e.g. "Your FMC ← their FMC"
+   * or "Your MMC ← their MMC".
+   */
+  who: string;
+  /**
+   * Panel-only replacement prose for the excerpt: the beat lived with the
+   * matching reference character's energy — not coaching about what they'd do.
+   * Never inserted into the manuscript.
+   */
+  rewrite: string;
+}
+
+export interface StyleCompareReview {
+  id: string;
+  referenceId: string;
+  chapterId: string;
+  chapterTitle: string;
+  createdAt: number;
+  summary: string;
+  contrasts: StyleCompareContrast[];
+  flags: StyleCompareFlag[];
+  /**
+   * Excerpts already flagged on earlier Compare passes for this chapter+reference.
+   * Re-runs accumulate these so the model is steered away from the same moments.
+   */
+  seenExcerpts?: string[];
+}
+
+export interface StyleCompareState {
+  references: StyleReference[];
+  reviews: StyleCompareReview[];
+  activeReferenceId?: string | null;
+}
+
 /** One free page in the book dump (scraps, names, spare scenes). */
 export interface DumpPage {
   id: string;
@@ -1162,10 +1291,15 @@ export const DEVELOPMENTAL_PASS_META: Record<
   DevelopmentalPassKind,
   { label: string; blurb: string }
 > = {
-  style: {
-    label: "Style & Line",
+  copy: {
+    label: "Copy",
     blurb:
-      "One line pass — filters, diction, tense slips, and POV hops. Flags only.",
+      "Mechanical polish — filters, weak verbs, adverbs, tense slips, and POV hops. Flags only.",
+  },
+  style: {
+    label: "Style",
+    blurb:
+      "Craft of the line — flow, diction, dialogue polish, and noticeable repetition. Flags only.",
   },
   story: {
     label: "Story & Structure",
@@ -1188,23 +1322,23 @@ export const DEVELOPMENTAL_CATEGORY_META: Record<
   DevelopmentalFlagCategory,
   { label: string; pass: DevelopmentalPassKind }
 > = {
-  "filter-words": { label: "Filter words", pass: "style" },
-  "weak-verbs": { label: "Weak verbs", pass: "style" },
+  "filter-words": { label: "Filter words", pass: "copy" },
+  "weak-verbs": { label: "Weak verbs", pass: "copy" },
   repetition: { label: "Repetition", pass: "style" },
-  "dialogue-tags": { label: "Dialogue tags", pass: "style" },
-  adverbs: { label: "Adverbs", pass: "style" },
+  "dialogue-tags": { label: "Dialogue tags", pass: "copy" },
+  adverbs: { label: "Adverbs", pass: "copy" },
   "flow-rhythm": { label: "Flow & rhythm", pass: "style" },
-  redundancy: { label: "Redundancy", pass: "style" },
+  redundancy: { label: "Redundancy", pass: "copy" },
   "word-choice": { label: "Word choice", pass: "style" },
   "dialogue-polish": { label: "Dialogue", pass: "style" },
-  "wrong-tense": { label: "Wrong tense", pass: "style" },
-  "tense-shift": { label: "Tense shift", pass: "style" },
-  "flashback-tense": { label: "Flashback tense", pass: "style" },
-  "sequence-of-tenses": { label: "Sequence of tenses", pass: "style" },
-  "head-hop": { label: "Head hop", pass: "style" },
-  "knowledge-slip": { label: "Knowledge slip", pass: "style" },
-  "outside-access": { label: "Outside access", pass: "style" },
-  "person-shift": { label: "Person shift", pass: "style" },
+  "wrong-tense": { label: "Wrong tense", pass: "copy" },
+  "tense-shift": { label: "Tense shift", pass: "copy" },
+  "flashback-tense": { label: "Flashback tense", pass: "copy" },
+  "sequence-of-tenses": { label: "Sequence of tenses", pass: "copy" },
+  "head-hop": { label: "Head hop", pass: "copy" },
+  "knowledge-slip": { label: "Knowledge slip", pass: "copy" },
+  "outside-access": { label: "Outside access", pass: "copy" },
+  "person-shift": { label: "Person shift", pass: "copy" },
   telling: { label: "Telling vs showing", pass: "story" },
   pacing: { label: "Pacing", pass: "story" },
   "plot-holes": { label: "Plot holes", pass: "story" },

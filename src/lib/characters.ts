@@ -363,6 +363,11 @@ export function ensureBookCharacters(
       memory: [],
       reviews: [],
     },
+    styleCompare: book.styleCompare ?? {
+      references: [],
+      reviews: [],
+      activeReferenceId: null,
+    },
     dump: book.dump ?? { pages: [], activePageId: "" },
     characters: raw.map((c) =>
       createCharacter({

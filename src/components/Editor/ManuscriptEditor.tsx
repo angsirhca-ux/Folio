@@ -2,12 +2,16 @@
 
 import { useEffect, useRef } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { ReplaceStep } from "@tiptap/pm/transform";
+import type { Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import Typography from "@tiptap/extension-typography";
-import Focus from "@tiptap/extension-focus";
 import CharacterCount from "@tiptap/extension-character-count";
 import { SceneBreak } from "@/components/Editor/SceneBreak";
+import { TextAlign } from "@/components/Editor/TextAlign";
+import { FocusModeDecorations } from "@/components/Editor/FocusModeDecorations";
 import { ReviewHighlight } from "@/components/Editor/ReviewHighlight";
 import type { ReviewHighlightItem } from "@/components/Editor/ReviewHighlight";
 import { ResumeMarker } from "@/components/Editor/ResumeMarker";
@@ -28,8 +32,52 @@ import {
 } from "@/lib/resumeMarkerStore";
 import { cn } from "@/lib/utils";
 
-const CONTENT_DEBOUNCE_MS = 450;
-const MENTION_REFRESH_MS = 520;
+const CONTENT_DEBOUNCE_MS = 550;
+/** Mentions are mapped while typing; full rescan only after a longer idle. */
+const MENTION_REFRESH_MS = 1400;
+
+/** Soft hyphens (from old CSS auto-hyphenation) break Chromium spellcheck. */
+function stripSoftHyphens(html: string): string {
+  return html.replace(/\u00AD/g, "");
+}
+
+/** True when a transaction inserts or deletes a scene-break node (range-local). */
+function transactionAffectsSceneBreaks(tr: Transaction): boolean {
+  if (!tr.docChanged) return false;
+  for (const step of tr.steps) {
+    if (!(step instanceof ReplaceStep)) continue;
+    if (sliceHasSceneBreak(step.slice)) return true;
+    if (rangeHasSceneBreak(tr.before, step.from, step.to)) return true;
+  }
+  return false;
+}
+
+function sliceHasSceneBreak(slice: Slice): boolean {
+  let hit = false;
+  slice.content.descendants((node) => {
+    if (node.type.name === "sceneBreak") {
+      hit = true;
+      return false;
+    }
+  });
+  return hit;
+}
+
+function rangeHasSceneBreak(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): boolean {
+  if (from === to) return false;
+  let hit = false;
+  doc.nodesBetween(from, to, (node) => {
+    if (node.type.name === "sceneBreak") {
+      hit = true;
+      return false;
+    }
+  });
+  return hit;
+}
 
 interface ManuscriptEditorProps {
   content: string;
@@ -70,8 +118,15 @@ export function ManuscriptEditor({
   chapterIdRef.current = documentId;
   const onMentionRef = useRef(onMentionActivate);
   onMentionRef.current = onMentionActivate;
+  const reviewHighlightsRef = useRef(reviewHighlights);
+  reviewHighlightsRef.current = reviewHighlights;
+  const appliedHighlightsRef = useRef<ReviewHighlightItem[] | null>(null);
+  const activeReviewFlagIdRef = useRef(activeReviewFlagId);
+  activeReviewFlagIdRef.current = activeReviewFlagId;
 
-  const latestHtmlRef = useRef(content);
+  const mentionTermsRef = useRef(mentionTerms);
+  mentionTermsRef.current = mentionTerms;
+  const latestHtmlRef = useRef(stripSoftHyphens(content));
   const debounceRef = useRef<number | null>(null);
   const mentionRefreshRef = useRef<number | null>(null);
   const focusedRef = useRef(false);
@@ -82,7 +137,7 @@ export function ManuscriptEditor({
 
   function captureHtml(ed: Editor | null | undefined): string {
     if (ed && !ed.isDestroyed) {
-      latestHtmlRef.current = ed.getHTML();
+      latestHtmlRef.current = stripSoftHyphens(ed.getHTML());
       dirtyRef.current = false;
     }
     return latestHtmlRef.current;
@@ -140,10 +195,10 @@ export function ManuscriptEditor({
         emptyEditorClass: "is-empty",
       }),
       Typography,
-      Focus.configure({
-        className: "has-focus",
-        mode: "deepest",
+      TextAlign.configure({
+        types: ["heading", "paragraph"],
       }),
+      FocusModeDecorations,
       CharacterCount,
       SceneBreak,
       ReviewHighlight,
@@ -153,7 +208,7 @@ export function ManuscriptEditor({
         onActivate: (hit) => onMentionRef.current?.(hit),
       }),
     ],
-    content,
+    content: stripSoftHyphens(content),
     editable,
     editorProps: {
       attributes: {
@@ -177,43 +232,42 @@ export function ManuscriptEditor({
       if (applyingExternalRef.current) return;
       // Scene breaks are structural — flush immediately so Save / storyboard
       // don't miss them while the prose debounce is still pending.
-      if (transaction.docChanged) {
-        let beforeBreaks = 0;
-        let afterBreaks = 0;
-        transaction.before.descendants((node) => {
-          if (node.type.name === "sceneBreak") beforeBreaks += 1;
-        });
-        ed.state.doc.descendants((node) => {
-          if (node.type.name === "sceneBreak") afterBreaks += 1;
-        });
-        if (beforeBreaks !== afterBreaks) {
-          if (debounceRef.current != null) {
-            window.clearTimeout(debounceRef.current);
-            debounceRef.current = null;
-          }
-          onChangeRef.current(captureHtml(ed));
-          if (mentionRefreshRef.current != null) {
-            window.clearTimeout(mentionRefreshRef.current);
-          }
-          mentionRefreshRef.current = window.setTimeout(() => {
-            mentionRefreshRef.current = null;
-            if (!ed.isDestroyed) ed.commands.refreshMentionHints();
-          }, MENTION_REFRESH_MS);
-          return;
+      if (transactionAffectsSceneBreaks(transaction)) {
+        if (debounceRef.current != null) {
+          window.clearTimeout(debounceRef.current);
+          debounceRef.current = null;
         }
+        onChangeRef.current(captureHtml(ed));
+        scheduleMentionRefresh(ed);
+        return;
       }
       scheduleToParent(ed);
-      if (mentionRefreshRef.current != null) {
-        window.clearTimeout(mentionRefreshRef.current);
-      }
-      mentionRefreshRef.current = window.setTimeout(() => {
-        mentionRefreshRef.current = null;
-        if (!ed.isDestroyed) ed.commands.refreshMentionHints();
-      }, MENTION_REFRESH_MS);
+      scheduleMentionRefresh(ed);
     },
   });
 
+  function scheduleMentionRefresh(ed: Editor) {
+    // No bible terms → nothing to rescan.
+    if (!mentionTermsRef.current.length) return;
+    if (mentionRefreshRef.current != null) {
+      window.clearTimeout(mentionRefreshRef.current);
+    }
+    mentionRefreshRef.current = window.setTimeout(() => {
+      mentionRefreshRef.current = null;
+      if (!ed.isDestroyed) ed.commands.refreshMentionHints();
+    }, MENTION_REFRESH_MS);
+  }
   editorRef.current = editor;
+
+  // TipTap attributes can lag; force spellcheck on the live contenteditable.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const dom = editor.view.dom as HTMLElement;
+    dom.setAttribute("spellcheck", "true");
+    dom.setAttribute("lang", "en");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (dom as any).spellcheck = true;
+  }, [editor]);
 
   useEffect(() => {
     if (editor && onEditorReady) onEditorReady(editor);
@@ -248,8 +302,9 @@ export function ManuscriptEditor({
     if (!editor || editor.isDestroyed) return;
     // While typing, TipTap is source of truth — don't reset the doc from React.
     // Exception: H1/title resync (e.g. Renumber) must win even while focused.
-    if (content === latestHtmlRef.current) return;
-    const incomingHeading = extractChapterHeading(content);
+    const incoming = stripSoftHyphens(content);
+    if (incoming === latestHtmlRef.current) return;
+    const incomingHeading = extractChapterHeading(incoming);
     const liveHeading = extractChapterHeading(latestHtmlRef.current);
     const headingResync =
       incomingHeading != null &&
@@ -262,10 +317,13 @@ export function ManuscriptEditor({
       return;
     }
     applyingExternalRef.current = true;
-    editor.commands.setContent(content, { emitUpdate: false });
-    latestHtmlRef.current = content;
+    editor.commands.setContent(incoming, { emitUpdate: false });
+    latestHtmlRef.current = incoming;
     dirtyRef.current = false;
     applyingExternalRef.current = false;
+    // Full doc replace drops mapped decorations — re-paint review marks.
+    editor.commands.setReviewHighlights(reviewHighlightsRef.current);
+    editor.commands.setActiveReviewHighlight(activeReviewFlagIdRef.current);
     editor.commands.refreshMentionHints();
   }, [content, editor]);
 
@@ -276,6 +334,20 @@ export function ManuscriptEditor({
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
+    editor.commands.setFocusModeDecorations(Boolean(focusMode));
+  }, [editor, focusMode]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const prev = appliedHighlightsRef.current;
+    if (
+      reviewHighlights.length === 0 &&
+      (prev == null || prev.length === 0)
+    ) {
+      appliedHighlightsRef.current = reviewHighlights;
+      return;
+    }
+    appliedHighlightsRef.current = reviewHighlights;
     editor.commands.setReviewHighlights(reviewHighlights);
   }, [editor, reviewHighlights]);
 

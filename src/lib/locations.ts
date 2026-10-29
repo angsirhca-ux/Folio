@@ -497,6 +497,11 @@ export function ensureBookLocations(
       memory: [],
       reviews: [],
     },
+    styleCompare: book.styleCompare ?? {
+      references: [],
+      reviews: [],
+      activeReferenceId: null,
+    },
     dump: book.dump ?? { pages: [], activePageId: "" },
     locations: raw.map((l) =>
       createLocation({

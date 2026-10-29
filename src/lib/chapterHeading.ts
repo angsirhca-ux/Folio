@@ -41,6 +41,27 @@ export function replaceChapterHeading(html: string, title: string): string {
   return `<h1>${safe}</h1>${html}`;
 }
 
+/**
+ * Fold a chapter's prose into another one: its H1 is no longer a title.
+ * A number Folio generated ("Chapter 4") is dropped; anything the author
+ * wrote ("Chapter Two", "The Long Dark") is kept as a line of prose.
+ */
+export function demoteLeadingChapterHeading(html: string): string {
+  const match = /^\s*<h1(\s[^>]*)?>([\s\S]*?)<\/h1>/i.exec(html);
+  if (!match) return html;
+  const rest = html.slice(match.index + match[0].length);
+  const text = stripInline(match[2]);
+  if (!text || /^chapter\s+\d+$/i.test(text)) return rest;
+  return `<p>${match[2]}</p>${rest}`;
+}
+
+/** Put a title above existing body HTML — for halves a split left headless. */
+export function prependChapterHeading(html: string, title: string): string {
+  const safe = escapeHtml(title);
+  if (!html.trim()) return `<h1>${safe}</h1><p></p>`;
+  return `<h1>${safe}</h1>${html}`;
+}
+
 function stripInline(html: string): string {
   return decodeEntities(
     html

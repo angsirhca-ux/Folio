@@ -331,12 +331,26 @@ function blocksToParagraphs(
         }),
       );
     } else {
+      const centered = block.align === "center";
+      const right = block.align === "right";
       const indentFirst =
-        previous === "paragraph" || previous === "blockquote";
+        !centered &&
+        !right &&
+        (previous === "paragraph" || previous === "blockquote");
       paras.push(
         new Paragraph({
-          alignment: submission ? AlignmentType.LEFT : AlignmentType.BOTH,
-          spacing: { after: 0, line },
+          alignment: centered
+            ? AlignmentType.CENTER
+            : right
+              ? AlignmentType.RIGHT
+              : submission
+                ? AlignmentType.LEFT
+                : AlignmentType.BOTH,
+          spacing: {
+            after: 0,
+            line,
+            ...(centered || right ? { before: 160, after: 160 } : {}),
+          },
           indent: indentFirst
             ? { firstLine: convertInchesToTwip(0.5) }
             : undefined,

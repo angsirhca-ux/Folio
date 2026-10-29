@@ -44,7 +44,7 @@ const TABS: Array<{ icon: LucideIcon; label: string; blurb: string }> = [
     icon: BookOpen,
     label: "Manuscript",
     blurb:
-      "The prose itself. Chapters, scenes, spellcheck on right-click, thesaurus via ⌘⇧T, and find & replace via Search → Manuscript (⌘F).",
+      "The prose itself. Chapters, scenes, spellcheck on right-click, thesaurus via ⌘⇧T, and find & replace via Search → Manuscript (⌘F). Center a POV name from the formatting toolbar (⌘/) — don’t use the chapter heading for that. Right-click → Split chapter here (or ⌘⇧↵) breaks a long import in two at that line, and Merge with chapter above folds one back.",
   },
   {
     icon: LayoutGrid,
@@ -173,6 +173,7 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: "⌘ .", action: "Fullscreen writing" },
   { keys: "Esc", action: "Exit fullscreen / close search" },
   { keys: "⌥ ↑ ↓", action: "Previous / next chapter" },
+  { keys: "⌘ ⇧ ↵", action: "Split chapter at the cursor" },
 ];
 
 function Section({
@@ -308,10 +309,17 @@ export function FolioHowToDialog({
             <div className="space-y-3 font-[family-name:var(--font-ui)] text-sm leading-relaxed text-[var(--ink-muted)]">
               <p>
                 <span className="text-[var(--ink)]">Developmental</span> (cat
-                icon on the manuscript toolbar) — four craft runs: style & line
-                (prose, tense, POV), story, action, and book-wide continuity.
-                Suggestions stay in the panel; your
-                sentences stay yours.
+                icon on the manuscript toolbar) — five craft runs: copy
+                (mechanics, tense, POV), style (craft of the line), story,
+                action, and book-wide continuity. Suggestions stay in the
+                panel; your sentences stay yours.
+              </p>
+              <p>
+                <span className="text-[var(--ink)]">Style compare</span> —
+                paste sections from another book, hard-learn that paste only
+                (not Claude’s memory of the titled book), then compare your
+                chapter for page flags — each rewrite is how the matching
+                reference FMC/MMC would live the beat — panel only.
               </p>
               <p>
                 <span className="text-[var(--ink)]">Beta readers</span> —

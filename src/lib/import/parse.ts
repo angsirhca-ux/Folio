@@ -186,6 +186,11 @@ export function parsedToBook(
       memory: [],
       reviews: [],
     },
+    styleCompare: existing?.styleCompare ?? {
+      references: [],
+      reviews: [],
+      activeReferenceId: null,
+    },
     dump: existing?.dump ?? {
       pages: [],
       activePageId: "",

@@ -6,6 +6,10 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("folioDesk", {
   isDesktop: true,
   platform: process.platform,
+  /** Durable library shelf in Application Support (avoids localStorage 5MB cap). */
+  readLibraryFile: () => ipcRenderer.invoke("folio:read-library-file"),
+  writeLibraryFile: (json) =>
+    ipcRenderer.invoke("folio:write-library-file", json),
   /** Open URL in the system browser (Dropbox OAuth needs a real browser for Google sign-in). */
   openExternal: (url) => ipcRenderer.invoke("folio:open-external", url),
   /** Right-click on editable prose — spelling + synonyms (renderer draws Folio UI). */

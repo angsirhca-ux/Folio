@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import type { Book } from "@/lib/types";
+import { coverDataUrlParts } from "@/lib/coverImage";
 import { epubStylesheet } from "@/lib/format/tokens";
 import {
   chaptersForCompile,
@@ -18,10 +19,15 @@ import {
   sanitizeFilename,
 } from "./manuscript";
 
-function xhtmlDocument(title: string, body: string, cssHref = "styles.css"): string {
+function xhtmlDocument(
+  title: string,
+  body: string,
+  cssHref = "styles.css",
+  lang = "en",
+): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeXml(lang)}" xml:lang="${escapeXml(lang)}">
 <head>
   <meta charset="UTF-8" />
   <title>${escapeXml(title)}</title>
@@ -44,7 +50,14 @@ export async function buildEpub(
   const zip = new JSZip();
   const title = book.title.trim() || "Untitled Manuscript";
   const author = book.author.trim() || "Anonymous";
-  const bookId = `urn:uuid:${crypto.randomUUID()}`;
+  const publish = book.publish ?? {};
+  const language = (publish.language || "en").trim() || "en";
+  const publisher = (publish.publisher || "").trim() || "Folio";
+  const description = (publish.description || "").trim();
+  const isbn = (publish.isbn || "").trim().replace(/[\s-]/g, "");
+  const bookId = isbn
+    ? `urn:isbn:${isbn}`
+    : `urn:uuid:${crypto.randomUUID()}`;
   const modified = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const chapters = chaptersForCompile(book, options);
 
@@ -63,6 +76,26 @@ export async function buildEpub(
   const oebps = zip.folder("OEBPS")!;
   oebps.file("styles.css", epubStylesheet(options.preset));
 
+  const coverParts = publish.coverImage
+    ? coverDataUrlParts(publish.coverImage)
+    : null;
+  let coverHref: string | null = null;
+  if (coverParts) {
+    coverHref = `cover.${coverParts.extension}`;
+    oebps.file(coverHref, coverParts.bytes);
+    oebps.file(
+      "cover.xhtml",
+      xhtmlDocument(
+        "Cover",
+        `<section class="cover-page" epub:type="cover">
+  <img src="${coverHref}" alt="${escapeXml(title)}" />
+</section>`,
+        "styles.css",
+        language,
+      ),
+    );
+  }
+
   if (options.includeTitlePage) {
     oebps.file(
       "titlepage.xhtml",
@@ -73,6 +106,8 @@ export async function buildEpub(
   <p class="ornament">* * *</p>
   <p class="author">${escapeXml(author)}</p>
 </section>`,
+        "styles.css",
+        language,
       ),
     );
   }
@@ -85,6 +120,8 @@ export async function buildEpub(
       xhtmlDocument(
         section.title,
         frontMatterSectionToXhtml(section),
+        "styles.css",
+        language,
       ),
     );
     return {
@@ -99,7 +136,10 @@ export async function buildEpub(
     const part = partDividerForChapter(chapters, index);
     const pageBreak =
       Boolean(chapter.compile?.pageBreakBefore) &&
-      (index > 0 || options.includeTitlePage || fmFiles.length > 0);
+      (index > 0 ||
+        options.includeTitlePage ||
+        fmFiles.length > 0 ||
+        Boolean(coverHref));
     const inner = chapterToXhtmlBody(chapter, {
       sceneBreak: options.sceneBreak,
       suppressTitle: chapter.compile?.suppressTitle,
@@ -112,7 +152,12 @@ export async function buildEpub(
       .join("\n");
     oebps.file(
       href,
-      xhtmlDocument(chapter.title || `Chapter ${index + 1}`, body),
+      xhtmlDocument(
+        chapter.title || `Chapter ${index + 1}`,
+        body,
+        "styles.css",
+        language,
+      ),
     );
     return {
       id: `chap${pad(index + 1)}`,
@@ -128,6 +173,9 @@ export async function buildEpub(
     )
     .join("\n");
 
+  const tocCoverLink = coverHref
+    ? `    <li><a href="cover.xhtml">Cover</a></li>\n`
+    : "";
   const tocTitleLink = options.includeTitlePage
     ? `    <li><a href="titlepage.xhtml">${escapeXml(title)}</a></li>\n`
     : "";
@@ -140,14 +188,21 @@ export async function buildEpub(
         `<nav epub:type="toc" id="toc" class="nav-toc">
   <h1>Contents</h1>
   <ol>
-${tocTitleLink}${navList}
+${tocCoverLink}${tocTitleLink}${navList}
   </ol>
 </nav>`,
+        "styles.css",
+        language,
       ),
     );
   } else {
-    // EPUB3 still needs a nav document — keep it minimal / landmarks only
-    const first = chapterFiles[0]?.href ?? (options.includeTitlePage ? "titlepage.xhtml" : "");
+    const first =
+      chapterFiles[0]?.href ??
+      (options.includeTitlePage
+        ? "titlepage.xhtml"
+        : coverHref
+          ? "cover.xhtml"
+          : "");
     oebps.file(
       "nav.xhtml",
       xhtmlDocument(
@@ -158,12 +213,20 @@ ${tocTitleLink}${navList}
 ${navList}
   </ol>
 </nav>`,
+        "styles.css",
+        language,
       ),
     );
   }
 
   let playOrder = 1;
   const ncxPoints: string[] = [];
+  if (coverHref) {
+    ncxPoints.push(`    <navPoint id="cover" playOrder="${playOrder++}">
+      <navLabel><text>Cover</text></navLabel>
+      <content src="cover.xhtml"/>
+    </navPoint>`);
+  }
   if (options.includeTitlePage) {
     ncxPoints.push(`    <navPoint id="title" playOrder="${playOrder++}">
       <navLabel><text>${escapeXml(title)}</text></navLabel>
@@ -188,7 +251,7 @@ ${navList}
     `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head>
-    <meta name="dtb:uid" content="${bookId}"/>
+    <meta name="dtb:uid" content="${escapeXml(bookId)}"/>
     <meta name="dtb:depth" content="1"/>
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
@@ -201,6 +264,12 @@ ${ncxPoints.join("\n")}
   );
 
   const manifestItems = [
+    ...(coverHref
+      ? [
+          `    <item id="cover-image" href="${coverHref}" media-type="${coverParts!.mediaType}" properties="cover-image"/>`,
+          `    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>`,
+        ]
+      : []),
     ...(options.includeTitlePage
       ? [
           `    <item id="titlepage" href="titlepage.xhtml" media-type="application/xhtml+xml"/>`,
@@ -220,6 +289,7 @@ ${ncxPoints.join("\n")}
   ].join("\n");
 
   const spineItems = [
+    ...(coverHref ? [`    <itemref idref="cover"/>`] : []),
     ...(options.includeTitlePage
       ? [`    <itemref idref="titlepage"/>`]
       : []),
@@ -227,17 +297,30 @@ ${ncxPoints.join("\n")}
     ...chapterFiles.map((c) => `    <itemref idref="${c.id}"/>`),
   ].join("\n");
 
+  const metaExtra = [
+    description
+      ? `    <dc:description>${escapeXml(description)}</dc:description>`
+      : "",
+    isbn
+      ? `    <dc:identifier id="isbn">urn:isbn:${escapeXml(isbn)}</dc:identifier>`
+      : "",
+    coverHref ? `    <meta name="cover" content="cover-image"/>` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
   oebps.file(
     "content.opf",
     `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="3.0" xml:lang="en">
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="3.0" xml:lang="${escapeXml(language)}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="BookId">${bookId}</dc:identifier>
+    <dc:identifier id="BookId">${escapeXml(bookId)}</dc:identifier>
     <dc:title>${escapeXml(title)}</dc:title>
     <dc:creator>${escapeXml(author)}</dc:creator>
-    <dc:language>en</dc:language>
-    <dc:publisher>Folio</dc:publisher>
+    <dc:language>${escapeXml(language)}</dc:language>
+    <dc:publisher>${escapeXml(publisher)}</dc:publisher>
     <meta property="dcterms:modified">${modified}</meta>
+${metaExtra}
   </metadata>
   <manifest>
 ${manifestItems}
@@ -259,10 +342,11 @@ ${spineItems}
 export async function exportEpub(
   book: Book,
   options?: CompileOptions,
-): Promise<void> {
+): Promise<Blob> {
   const opts = options ?? compileOptionsForBook(book);
   const blob = await buildEpub(book, opts);
   downloadBlob(blob, bookFilename(book, "epub"));
+  return blob;
 }
 
 export function epubDisplayName(book: Book): string {

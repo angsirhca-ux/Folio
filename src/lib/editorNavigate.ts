@@ -47,8 +47,16 @@ function excerptCandidates(raw: string): string[] {
   for (const base of bases) {
     out.push(base);
     // Drop wrapping quotes/punctuation that Claude sometimes adds
-    const stripped = base.replace(/^["'`“”‘’]+|["'`“”‘’.,;:!?]+$/g, "").trim();
+    const stripped = base
+      .replace(/^#\s+/, "")
+      .replace(/^["'`“”‘’]+|["'`“”‘’.,;:!?]+$/g, "")
+      .trim();
     if (stripped.length >= 2) out.push(stripped);
+    // Mid-quote ellipsis / "[…]" from paraphrased AI excerpts — try each contiguous chunk
+    for (const chunk of base.split(/\u2026|\.{3}|\[[^\]]*\]/)) {
+      const part = chunk.replace(/^["'`“”‘’.,;:!\s]+|["'`“”‘’.,;:!\s]+$/g, "").trim();
+      if (part.length >= 8) out.push(part);
+    }
     const lengths = [base.length, 96, 64, 40, 24, 16];
     for (const len of lengths) {
       if (base.length > len) out.push(base.slice(0, len).trim());
@@ -56,6 +64,43 @@ function excerptCandidates(raw: string): string[] {
   }
 
   return out.filter((c, i, arr) => c.length >= 2 && arr.indexOf(c) === i);
+}
+
+/** Fallback when the full excerpt drifted: match the longest leading word run. */
+function findByLeadingWords(
+  text: string,
+  map: number[],
+  excerpt: string,
+): { from: number; to: number } | null {
+  const words = excerpt
+    .split("")
+    .map((c) => foldSearchChar(c))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter((w) => w.length > 0);
+  if (words.length < 3) return null;
+
+  const max = Math.min(words.length, 14);
+  for (let n = max; n >= 3; n--) {
+    const phrase = words.slice(0, n).join(" ");
+    if (phrase.length < 10) continue;
+    const pattern = escapeRegExp(phrase).replace(/\\ /g, "\\s+");
+    const re = new RegExp(pattern, "i");
+    const match = re.exec(text);
+    if (!match || match.index == null) continue;
+    const start = match.index;
+    const end = start + match[0].length - 1;
+    if (map[start] == null || map[Math.min(end, map.length - 1)] == null) {
+      continue;
+    }
+    return {
+      from: map[start]!,
+      to: map[Math.min(end, map.length - 1)]! + 1,
+    };
+  }
+  return null;
 }
 
 /** Locate an AI-flag excerpt in the ProseMirror doc (whitespace + punctuation tolerant). */
@@ -85,7 +130,7 @@ export function findExcerptRange(
     };
   }
 
-  return null;
+  return findByLeadingWords(text, map, raw);
 }
 
 function findScrollParent(from: HTMLElement): HTMLElement | null {

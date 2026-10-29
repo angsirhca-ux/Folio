@@ -1,11 +1,37 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import { countWords, formatWordCount } from "@/lib/utils";
 import { wordsWrittenToday } from "@/lib/goals";
 import { useBook } from "@/providers/BookProvider";
 import { cn } from "@/lib/utils";
+
+type ChapterWordCache = {
+  id: string;
+  len: number;
+  updatedAt: number;
+  words: number;
+};
+
+function wordsForChapter(
+  cache: Map<string, ChapterWordCache>,
+  chapter: { id: string; content?: string; updatedAt: number },
+): number {
+  const len = chapter.content?.length ?? 0;
+  const prev = cache.get(chapter.id);
+  if (prev && prev.len === len && prev.updatedAt === chapter.updatedAt) {
+    return prev.words;
+  }
+  const words = countWords(chapter.content ?? "");
+  cache.set(chapter.id, {
+    id: chapter.id,
+    len,
+    updatedAt: chapter.updatedAt,
+    words,
+  });
+  return words;
+}
 
 export function WordCounter({
   onOpenGoals,
@@ -14,18 +40,24 @@ export function WordCounter({
 }) {
   const { wordCount, isSaving, isDirty, activeChapter, book, sessionWords } =
     useBook();
-  const chapterWords = countWords(activeChapter.content);
+  const cacheRef = useRef(new Map<string, ChapterWordCache>());
   const activeIndex = book.chapters.findIndex((c) => c.id === activeChapter.id);
   const chapterNumber = activeIndex >= 0 ? activeIndex + 1 : 1;
+  const chapterWords = useMemo(
+    () => wordsForChapter(cacheRef.current, activeChapter),
+    [activeChapter],
+  );
   const wordsUntilNow = useMemo(() => {
     if (activeIndex < 0) return chapterWords;
+    const cache = cacheRef.current;
     let sum = 0;
     for (let i = 0; i <= activeIndex; i++) {
       const ch = book.chapters[i];
+      if (!ch) continue;
       sum +=
         ch.id === activeChapter.id
           ? chapterWords
-          : countWords(ch.content ?? "");
+          : wordsForChapter(cache, ch);
     }
     return sum;
   }, [activeChapter.id, activeIndex, book.chapters, chapterWords]);

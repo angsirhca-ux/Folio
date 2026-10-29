@@ -33,6 +33,12 @@ type Props = {
   onCopy: () => void;
   onPaste: () => void;
   onSelectAll: () => void;
+  /** Break the chapter at the right-clicked line (omit to hide the item). */
+  onSplitChapter?: () => void;
+  /** Fold this chapter onto the end of the one above (omit to hide the item). */
+  onMergeChapterUp?: () => void;
+  /** False on the first chapter — nothing to merge into. */
+  canMergeChapterUp?: boolean;
 };
 
 /**
@@ -55,6 +61,9 @@ export function EditorContextMenu({
   onCopy,
   onPaste,
   onSelectAll,
+  onSplitChapter,
+  onMergeChapterUp,
+  canMergeChapterUp = false,
 }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const labelId = useId();
@@ -261,6 +270,24 @@ export function EditorContextMenu({
               Copy
             </MenuButton>
           )}
+        </section>
+      ) : null}
+
+      {state.isEditable && (onSplitChapter || onMergeChapterUp) ? (
+        <section className="border-t border-[rgba(45,42,38,0.08)] py-2">
+          <SectionLabel>Chapter</SectionLabel>
+          {onSplitChapter ? (
+            <MenuButton onClick={onSplitChapter}>Split chapter here</MenuButton>
+          ) : null}
+          {onMergeChapterUp ? (
+            <MenuButton
+              muted
+              disabled={!canMergeChapterUp}
+              onClick={onMergeChapterUp}
+            >
+              Merge with chapter above
+            </MenuButton>
+          ) : null}
         </section>
       ) : null}
     </div>

@@ -7,6 +7,7 @@ import {
   FileText,
   FileType,
   Loader2,
+  PanelTop,
 } from "lucide-react";
 import {
   Dialog,
@@ -17,22 +18,30 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useBook } from "@/providers/BookProvider";
+import { preparePublishCover } from "@/lib/coverImage";
 import {
   COMPILE_PRESETS,
+  PRINT_TRIM_OPTIONS,
   SCENE_BREAK_OPTIONS,
   applyCompilePreset,
-  allChapterIds,
   compileOptionsForBook,
   compileSettingsFromOptions,
   compileWordCount,
   type CompileOptions,
   type CompilePreset,
+  type PrintTrimSize,
   type SceneBreakStyle,
 } from "@/lib/export/compile";
+import { exportCoverWrap } from "@/lib/export/coverWrap";
 import { exportDocx } from "@/lib/export/docx";
-import { exportEpub } from "@/lib/export/epub";
+import { buildEpub } from "@/lib/export/epub";
+import { bookFilename, downloadBlob } from "@/lib/export/manuscript";
 import { exportPdf } from "@/lib/export/pdf";
+import {
+  estimatePrintPageCount,
+} from "@/lib/export/printSpec";
 import { exportTxt } from "@/lib/export/txt";
+import type { EpubValidationResult } from "@/lib/export/epubCheckTypes";
 import { formatWordCount, cn } from "@/lib/utils";
 
 interface ExportDialogProps {
@@ -41,7 +50,7 @@ interface ExportDialogProps {
   onPreview?: () => void;
 }
 
-type ExportFormat = "epub" | "pdf" | "docx" | "txt";
+type ExportFormat = "epub" | "pdf" | "docx" | "txt" | "cover";
 type ExportState = "idle" | "working" | "done" | "error";
 
 const FORMATS: {
@@ -53,14 +62,20 @@ const FORMATS: {
   {
     id: "epub",
     title: "EPUB",
-    description: "For Apple Books, Kindle, Kobo, and other readers",
+    description: "Ebook for KDP, Apple Books, Kobo — cover + store metadata included",
     icon: <BookOpen className="h-4 w-4" strokeWidth={1.5} />,
   },
   {
     id: "pdf",
-    title: "PDF",
-    description: "Trade-paperback page, ready to print or share",
+    title: "PDF interior",
+    description: "Print pages — trim, bleed, crop marks for KDP / Ingram",
     icon: <FileText className="h-4 w-4" strokeWidth={1.5} />,
+  },
+  {
+    id: "cover",
+    title: "Cover wrap",
+    description: "Back · spine · front PDF with bleed — or place a Canva wrap",
+    icon: <PanelTop className="h-4 w-4" strokeWidth={1.5} />,
   },
   {
     id: "docx",
@@ -81,11 +96,21 @@ export function ExportDialog({
   onOpenChange,
   onPreview,
 }: ExportDialogProps) {
-  const { book, updateCompileSettings, updateFrontMatter, updateChapterCompile } =
-    useBook();
+  const {
+    book,
+    updateCompileSettings,
+    updateFrontMatter,
+    updatePublish,
+    updateChapterCompile,
+  } = useBook();
   const [state, setState] = useState<ExportState>("idle");
   const [active, setActive] = useState<ExportFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [coverBusy, setCoverBusy] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const [wrapBusy, setWrapBusy] = useState(false);
+  const [epubCheck, setEpubCheck] = useState<EpubValidationResult | null>(null);
+  const wrapInputRef = useRef<HTMLInputElement>(null);
   const [expandedChapterId, setExpandedChapterId] = useState<string | null>(
     null,
   );
@@ -93,9 +118,11 @@ export function ExportDialog({
     compileOptionsForBook(book),
   );
   const persistTimer = useRef<number | null>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
 
   const chapterIdsKey = book.chapters.map((c) => c.id).join("|");
   const frontMatter = book.frontMatter ?? {};
+  const publish = book.publish ?? {};
 
   useEffect(() => {
     if (!open) return;
@@ -179,22 +206,62 @@ export function ExportDialog({
     setOptions((prev) => ({ ...prev, chapterIds: [] }));
   }
 
+  const estimatedPages = useMemo(() => {
+    const words = compileWordCount(book, options);
+    return (
+      publish.pageCount ?? estimatePrintPageCount(words, options.trimSize)
+    );
+  }, [book, options, publish.pageCount]);
+
   async function runExport(format: ExportFormat) {
     if (!canExport) return;
     updateCompileSettings(compileSettingsFromOptions(options));
     setActive(format);
     setState("working");
     setError(null);
+    setEpubCheck(null);
     try {
-      if (format === "epub") await exportEpub(book, options);
-      else if (format === "pdf") await exportPdf(book, options);
-      else if (format === "docx") await exportDocx(book, options);
+      if (format === "epub") {
+        const filename = bookFilename(book, "epub");
+        const blob = await buildEpub(book, options);
+        const checkRes = await fetch("/api/export/epubcheck", {
+          method: "POST",
+          headers: {
+            "content-type": "application/epub+zip",
+            "x-folio-filename": filename,
+          },
+          body: blob,
+        });
+        const checkJson = (await checkRes.json()) as EpubValidationResult & {
+          error?: string;
+        };
+        if (!checkRes.ok) {
+          throw new Error(checkJson.error || "EPUBCheck request failed.");
+        }
+        setEpubCheck(checkJson);
+        downloadBlob(blob, filename);
+        if (!checkJson.valid) {
+          setState("error");
+          setError(checkJson.summary);
+          setActive(null);
+          return;
+        }
+      } else if (format === "pdf") await exportPdf(book, options);
+      else if (format === "cover") {
+        await exportCoverWrap(book, options, {
+          trimSize: options.trimSize,
+          pageCount: publish.pageCount,
+          paper: publish.paper ?? "white",
+          bleed: options.bleed,
+          cropMarks: options.cropMarks,
+        });
+      } else if (format === "docx") await exportDocx(book, options);
       else await exportTxt(book, options);
       setState("done");
       window.setTimeout(() => {
         setState("idle");
         setActive(null);
-      }, 1800);
+      }, format === "epub" ? 3200 : 1800);
     } catch (err) {
       console.error(err);
       setState("error");
@@ -212,6 +279,7 @@ export function ExportDialog({
       setState("idle");
       setActive(null);
       setError(null);
+      setEpubCheck(null);
     }
   }
 
@@ -557,6 +625,346 @@ export function ExportDialog({
             </div>
           </section>
 
+          <section className="space-y-3">
+            <p className="font-[family-name:var(--font-ui)] text-[0.65rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
+              Self-publish
+            </p>
+            <p className="font-[family-name:var(--font-ui)] text-[0.7rem] leading-relaxed text-[var(--ink-muted)]">
+              Cover and metadata go into the EPUB. Trim size and headers shape
+              the print PDF interior.
+            </p>
+
+            <div className="flex items-start gap-3">
+              <div className="h-28 w-[4.6rem] shrink-0 overflow-hidden rounded-md border border-[var(--border)] bg-[rgba(45,42,38,0.04)]">
+                {publish.coverImage ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={publish.coverImage}
+                    alt={publish.coverName || "Cover"}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center px-1 text-center font-[family-name:var(--font-ui)] text-[0.55rem] uppercase tracking-[0.12em] text-[var(--ink-faint)]">
+                    No cover
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1 space-y-2">
+                <input
+                  ref={coverInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setCoverBusy(true);
+                    setCoverError(null);
+                    try {
+                      const prepared = await preparePublishCover(file);
+                      updatePublish({
+                        coverImage: prepared.dataUrl,
+                        coverName: prepared.name,
+                      });
+                    } catch (err) {
+                      setCoverError(
+                        err instanceof Error
+                          ? err.message
+                          : "Could not use that image.",
+                      );
+                    } finally {
+                      setCoverBusy(false);
+                    }
+                  }}
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={coverBusy}
+                    onClick={() => coverInputRef.current?.click()}
+                  >
+                    {coverBusy
+                      ? "Preparing…"
+                      : publish.coverImage
+                        ? "Replace cover"
+                        : "Add cover"}
+                  </Button>
+                  {publish.coverImage ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        updatePublish({
+                          coverImage: undefined,
+                          coverName: undefined,
+                        })
+                      }
+                    >
+                      Remove
+                    </Button>
+                  ) : null}
+                </div>
+                {coverError ? (
+                  <p className="font-[family-name:var(--font-ui)] text-xs text-[#6B3A2A]">
+                    {coverError}
+                  </p>
+                ) : (
+                  <p className="font-[family-name:var(--font-ui)] text-[0.65rem] text-[var(--ink-faint)]">
+                    JPEG / PNG / WebP — used as the EPUB cover image.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                Description / blurb
+              </span>
+              <textarea
+                value={publish.description ?? ""}
+                onChange={(e) =>
+                  updatePublish({ description: e.target.value })
+                }
+                rows={3}
+                placeholder="Storefront description…"
+                className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+              />
+            </label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                  ISBN
+                </span>
+                <input
+                  type="text"
+                  value={publish.isbn ?? ""}
+                  onChange={(e) => updatePublish({ isbn: e.target.value })}
+                  placeholder="Optional"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                  Publisher
+                </span>
+                <input
+                  type="text"
+                  value={publish.publisher ?? ""}
+                  onChange={(e) =>
+                    updatePublish({ publisher: e.target.value })
+                  }
+                  placeholder="Your imprint"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                Language
+              </span>
+              <input
+                type="text"
+                value={publish.language ?? "en"}
+                onChange={(e) => updatePublish({ language: e.target.value })}
+                placeholder="en"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+              />
+            </label>
+
+            <div>
+              <p className="mb-1.5 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                Print trim
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  (PDF)
+                </span>
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {PRINT_TRIM_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={opt.hint}
+                    onClick={() =>
+                      patchOptions({ trimSize: opt.id as PrintTrimSize })
+                    }
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 font-[family-name:var(--font-ui)] text-xs transition-colors",
+                      options.trimSize === opt.id
+                        ? "border-[color-mix(in_srgb,var(--accent)_50%,var(--border))] bg-[var(--accent-soft)] text-[var(--ink)]"
+                        : "border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                Running headers
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  (PDF)
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={options.runningHeaders}
+                onChange={(e) =>
+                  patchOptions({ runningHeaders: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                Bleed 0.125″
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  (PDF)
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={options.bleed}
+                onChange={(e) => patchOptions({ bleed: e.target.checked })}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                Crop marks
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  (PDF)
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={options.cropMarks}
+                onChange={(e) => patchOptions({ cropMarks: e.target.checked })}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                  Paper (spine)
+                </span>
+                <select
+                  value={publish.paper ?? "white"}
+                  onChange={(e) =>
+                    updatePublish({
+                      paper: e.target.value === "cream" ? "cream" : "white",
+                    })
+                  }
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]"
+                >
+                  <option value="white">White</option>
+                  <option value="cream">Cream</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                  Page count
+                  <span className="ml-1 text-[var(--ink-faint)]">
+                    (~{estimatedPages} est.)
+                  </span>
+                </span>
+                <input
+                  type="number"
+                  min={24}
+                  step={2}
+                  value={publish.pageCount ?? ""}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    updatePublish({
+                      pageCount:
+                        e.target.value.trim() && Number.isFinite(n)
+                          ? Math.max(24, Math.round(n))
+                          : undefined,
+                    });
+                  }}
+                  placeholder={String(estimatedPages)}
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-[var(--border)] px-3 py-2.5">
+              <p className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink)]">
+                Full cover wrap
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  optional — Canva / BookBrush
+                </span>
+              </p>
+              <p className="font-[family-name:var(--font-ui)] text-[0.65rem] leading-relaxed text-[var(--ink-faint)]">
+                Upload a flat wrap (back + spine + front) to place on the cover
+                PDF. Otherwise Folio composites front art + blurb + spine text.
+              </p>
+              <input
+                ref={wrapInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  setWrapBusy(true);
+                  setCoverError(null);
+                  try {
+                    const prepared = await preparePublishCover(file);
+                    updatePublish({
+                      coverWrapImage: prepared.dataUrl,
+                      coverWrapName: prepared.name,
+                    });
+                  } catch (err) {
+                    setCoverError(
+                      err instanceof Error
+                        ? err.message
+                        : "Could not use that wrap image.",
+                    );
+                  } finally {
+                    setWrapBusy(false);
+                  }
+                }}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={wrapBusy}
+                  onClick={() => wrapInputRef.current?.click()}
+                >
+                  {wrapBusy
+                    ? "Preparing…"
+                    : publish.coverWrapImage
+                      ? "Replace wrap"
+                      : "Add full wrap"}
+                </Button>
+                {publish.coverWrapImage ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      updatePublish({
+                        coverWrapImage: undefined,
+                        coverWrapName: undefined,
+                      })
+                    }
+                  >
+                    Remove wrap
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </section>
+
           <section className="space-y-2.5 pb-1">
             <p className="font-[family-name:var(--font-ui)] text-[0.65rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
               Format
@@ -579,6 +987,45 @@ export function ExportDialog({
               </p>
             ) : null}
           </section>
+
+          {epubCheck ? (
+            <div
+              className={cn(
+                "rounded-xl border px-3 py-2.5",
+                epubCheck.valid
+                  ? "border-[color-mix(in_srgb,var(--accent)_40%,var(--border))] bg-[var(--accent-soft)]"
+                  : "border-[rgba(107,58,42,0.35)] bg-[rgba(107,58,42,0.06)]",
+              )}
+            >
+              <p className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink)]">
+                EPUBCheck
+              </p>
+              <p className="mt-0.5 font-[family-name:var(--font-ui)] text-[0.7rem] leading-relaxed text-[var(--ink-muted)]">
+                {epubCheck.summary}
+              </p>
+              {epubCheck.issues.length > 0 ? (
+                <ul className="folio-scroll mt-2 max-h-28 space-y-1 overflow-y-auto">
+                  {epubCheck.issues.slice(0, 8).map((issue, i) => (
+                    <li
+                      key={`${issue.severity}-${i}`}
+                      className="font-[family-name:var(--font-ui)] text-[0.65rem] leading-snug text-[var(--ink-muted)]"
+                    >
+                      <span className="uppercase tracking-wide text-[var(--ink-faint)]">
+                        {issue.severity}
+                      </span>
+                      {issue.location ? ` · ${issue.location}` : ""} —{" "}
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <p className="mt-2 font-[family-name:var(--font-ui)] text-[0.65rem] text-[var(--ink-faint)]">
+                For Kindle layout, open the downloaded EPUB in Amazon’s Kindle
+                Previewer 3 (desktop). EPUBCheck is the automated gate Folio
+                runs here.
+              </p>
+            </div>
+          ) : null}
 
           {error ? (
             <p className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
@@ -662,7 +1109,7 @@ export function ExportSettingsRow({ onExport }: { onExport: () => void }) {
           Compile &amp; export
         </p>
         <p className="mt-0.5 font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
-          Chapters, front matter, EPUB · PDF · Word · text
+          Cover, trim, EPUB · print PDF · Word · text
         </p>
       </div>
       <Button variant="outline" size="sm" onClick={onExport}>

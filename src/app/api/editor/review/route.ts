@@ -148,14 +148,15 @@ export async function POST(request: Request) {
 
   const kindRaw = String(body.kind);
   if (kindRaw === "line" || kindRaw === "tense" || kindRaw === "pov") {
-    body.kind = "style";
+    body.kind = "copy";
   } else if (
+    kindRaw !== "copy" &&
     kindRaw !== "style" &&
     kindRaw !== "story" &&
     kindRaw !== "action"
   ) {
     return NextResponse.json(
-      { error: 'kind must be "style", "story", or "action".' },
+      { error: 'kind must be "copy", "style", "story", or "action".' },
       { status: 400 },
     );
   }
@@ -242,7 +243,8 @@ Remember:
 - Flag real issues — don’t drop problems to keep the list short. Collapse identical repeats into representative moments; keep different moments as separate flags. There is no maximum count.
 - Never put flaggable moments only in the summary. Empty flags + a long overview is invalid.
 - For Action: every kinetic opportunity (summarized beat, static block, talking-heads stretch, blurred fumble, labeled emotion wanting a gesture) must be its own flag.
-- For Style & Line: name governing tense and POV in the summary; flag line nits, tense slips, and viewpoint hops as discrete excerpts.
+- For Copy: name governing tense and POV in the summary; flag mechanical nits, tense slips, and viewpoint hops as discrete excerpts.
+- For Style: flag craft-of-the-line issues (flow, diction, dialogue polish, noticeable repetition) — not filter-word lists or tense drills.
 - Suggestions stay in this review only — never rewrite or insert into the manuscript.
 
 ${suggestionQualityRules(narrativePerson)}

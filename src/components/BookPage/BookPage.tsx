@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { motion } from "framer-motion";
 import type { Editor } from "@tiptap/react";
 import { ManuscriptEditor } from "@/components/Editor/ManuscriptEditor";
@@ -8,8 +8,15 @@ import type { ReviewHighlightItem } from "@/components/Editor/ReviewHighlight";
 import type { MentionActivate } from "@/components/Editor/MentionHint";
 import { useBook } from "@/providers/BookProvider";
 import { latestPassForChapter } from "@/lib/developmentalEditor";
+import {
+  emptyStyleCompare,
+  latestCompareForChapter,
+  referenceById,
+} from "@/lib/styleCompare";
 import { collectMentionTerms } from "@/lib/mentionHints";
 import type { DevelopmentalPassKind } from "@/lib/types";
+
+const EMPTY_HIGHLIGHTS: ReviewHighlightItem[] = [];
 
 interface BookPageProps {
   onEditorReady?: (editor: Editor | null) => void;
@@ -18,6 +25,9 @@ interface BookPageProps {
   showReviewHighlights?: boolean;
   /** Only highlight flags from this pass tab. */
   reviewPassKind?: DevelopmentalPassKind | null;
+  /** Style Compare panel open — highlight compare flags instead. */
+  showCompareHighlights?: boolean;
+  activeCompareFlagId?: string | null;
   onMentionActivate?: (hit: MentionActivate) => void;
 }
 
@@ -26,6 +36,8 @@ export function BookPage({
   activeReviewFlagId = null,
   showReviewHighlights = false,
   reviewPassKind = null,
+  showCompareHighlights = false,
+  activeCompareFlagId = null,
   onMentionActivate,
 }: BookPageProps) {
   const {
@@ -46,16 +58,43 @@ export function BookPage({
     };
   }, [sceneFocus, activeChapter.id]);
 
+  const onChapterChange = useCallback(
+    (html: string) => updateChapterContent(html, activeChapter.id),
+    [updateChapterContent, activeChapter.id],
+  );
+
   const reviewHighlights = useMemo((): ReviewHighlightItem[] => {
-    if (!showReviewHighlights || !reviewPassKind) return [];
+    if (showCompareHighlights) {
+      const state = book.styleCompare ?? emptyStyleCompare();
+      const ref =
+        referenceById(state, state.activeReferenceId) ??
+        state.references[0] ??
+        null;
+      if (!ref) return EMPTY_HIGHLIGHTS;
+      const review = latestCompareForChapter(
+        state,
+        ref.id,
+        activeChapter.id,
+      );
+      if (!review) return EMPTY_HIGHLIGHTS;
+      return review.flags
+        .filter((f) => f.excerpt?.trim())
+        .map((f) => ({
+          id: f.id,
+          excerpt: f.excerpt,
+          category: "style-compare",
+        }));
+    }
+
+    if (!showReviewHighlights || !reviewPassKind) return EMPTY_HIGHLIGHTS;
     const state = book.developmentalEditor;
-    if (!state) return [];
+    if (!state) return EMPTY_HIGHLIGHTS;
     const pass = latestPassForChapter(
       state,
       activeChapter.id,
       reviewPassKind,
     );
-    if (!pass) return [];
+    if (!pass) return EMPTY_HIGHLIGHTS;
     const items: ReviewHighlightItem[] = [];
     for (const flag of Array.isArray(pass.flags) ? pass.flags : []) {
       if (flag.closed) continue;
@@ -75,11 +114,19 @@ export function BookPage({
     }
     return items;
   }, [
+    showCompareHighlights,
     showReviewHighlights,
     reviewPassKind,
     book.developmentalEditor,
+    book.styleCompare,
     activeChapter.id,
   ]);
+
+  const activeHighlightId = showCompareHighlights
+    ? activeCompareFlagId
+    : showReviewHighlights
+      ? activeReviewFlagId
+      : null;
 
   const mentionTerms = useMemo(
     () =>
@@ -130,14 +177,12 @@ export function BookPage({
         key={activeChapter.id}
         documentId={activeChapter.id}
         content={activeChapter.content}
-        onChange={(html) => updateChapterContent(html, activeChapter.id)}
+        onChange={onChapterChange}
         focusMode={settings.focusMode}
         onEditorReady={onEditorReady}
         sceneFocus={editorSceneFocus}
         reviewHighlights={reviewHighlights}
-        activeReviewFlagId={
-          showReviewHighlights ? activeReviewFlagId : null
-        }
+        activeReviewFlagId={activeHighlightId}
         mentionTerms={mentionTerms}
         onMentionActivate={onMentionActivate}
       />

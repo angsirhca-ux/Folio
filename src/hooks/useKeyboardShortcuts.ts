@@ -20,6 +20,7 @@ interface ShortcutHandlers {
   onSave?: () => void;
   onChapterUp?: () => void;
   onChapterDown?: () => void;
+  onSplitChapter?: () => void;
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -60,6 +61,13 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         handlers.onSave?.();
+        return;
+      }
+
+      // ⌘⇧↵ — split the chapter at the cursor (works while typing)
+      if (mod && e.shiftKey && !e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        handlers.onSplitChapter?.();
         return;
       }
 

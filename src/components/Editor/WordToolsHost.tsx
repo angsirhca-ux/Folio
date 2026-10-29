@@ -28,9 +28,17 @@ type ReplaceSpan = { from: number; to: number; word: string };
  */
 export function WordToolsHost({
   editor: editorProp = null,
+  onSplitChapter,
+  onMergeChapterUp,
+  canMergeChapterUp = false,
 }: {
   /** Prefer WritingApp’s live editor when context is stale. */
   editor?: Editor | null;
+  /** Break the chapter at a document position (right-clicked line). */
+  onSplitChapter?: (pos?: number) => void;
+  /** Fold the open chapter onto the end of the one above. */
+  onMergeChapterUp?: () => void;
+  canMergeChapterUp?: boolean;
 }) {
   const { editor: editorCtx } = useManuscriptEditor();
   const editor = editorProp ?? editorCtx;
@@ -205,93 +213,32 @@ export function WordToolsHost({
     return () => window.removeEventListener("keydown", onKey);
   }, [fetchThesaurus, rememberSpan]);
 
-  // Desk only: Folio paper menu. Browser keeps Chromium’s native spell menu.
+  // Folio Desk: open the paper menu from Electron's context-menu event only.
+  // That payload includes misspelledWord + dictionarySuggestions. A DOM
+  // preventDefault opener used to race ahead with an empty spell payload.
   useEffect(() => {
-    const onContext = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest?.(".manuscript-editor .ProseMirror")) return;
-      const ed = editorRef.current;
-      if (!ed || ed.isDestroyed) return;
-      if (!window.folioDesk?.isDesktop) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const span =
-        wordAtEditorCoords(ed, e.clientX, e.clientY) ||
-        wordAtEditorSelection(ed);
-      openMenuFromPayload({
-        x: e.clientX,
-        y: e.clientY,
-        selectionText: ed.state.doc.textBetween(
-          ed.state.selection.from,
-          ed.state.selection.to,
-          " ",
-        ),
-        word: span?.word,
-        isEditable: ed.isEditable,
-        dictionarySuggestions: [],
-        misspelledWord: "",
-      });
-    };
-    document.addEventListener("contextmenu", onContext, true);
-    return () => document.removeEventListener("contextmenu", onContext, true);
-  }, [openMenuFromPayload]);
+    if (!window.folioDesk?.isDesktop) return;
 
-  // Folio Desk: merge Electron spell suggestions; legacy thesaurus IPC.
-  useEffect(() => {
-    const unsub = window.folioDesk?.onEditorContextMenu?.((payload) => {
+    const unsub = window.folioDesk.onEditorContextMenu?.((payload) => {
+      const el = document.elementFromPoint(payload.x, payload.y);
+      if (!el?.closest?.(".manuscript-editor .ProseMirror")) return;
+
       const ed = editorRef.current;
       const misspelled = (payload.misspelledWord || "").trim();
       if (misspelled) misspelledRef.current = misspelled;
 
-      setMenu((prev) => {
-        if (!prev) {
-          queueMicrotask(() => openMenuFromPayload(payload));
-          return prev;
-        }
-        const near =
-          Math.abs(payload.x - prev.x) < 120 &&
-          Math.abs(payload.y - prev.y) < 120;
-        if (!near) {
-          queueMicrotask(() => openMenuFromPayload(payload));
-          return prev;
-        }
-
-        if (ed && !ed.isDestroyed && misspelled) {
-          const found =
-            findWordNearCoords(ed, misspelled, prev.x, prev.y) ||
-            findWordNearCoords(ed, misspelled, payload.x, payload.y) ||
-            findMisspellingInDoc(
-              ed,
-              misspelled,
-              ed.view.posAtCoords({ left: prev.x, top: prev.y })?.pos ??
-                ed.state.selection.from,
-            );
-          if (found) rememberSpan(found);
-        }
-
-        const span = replaceSpanRef.current;
-        return {
-          ...prev,
-          misspelledWord: misspelled || prev.misspelledWord,
-          suggestions:
-            (payload.dictionarySuggestions?.length
-              ? payload.dictionarySuggestions
-              : prev.suggestions) ?? [],
-          word:
-            span?.word ||
-            prev.word ||
-            normalizeLookupWord(payload.word || "") ||
-            normalizeLookupWord(
-              (payload.selectionText || payload.misspelledWord || "")
-                .trim()
-                .split(/\s+/)[0] || "",
-            ),
-          wordFrom: span?.from ?? prev.wordFrom,
-          wordTo: span?.to ?? prev.wordTo,
-        };
+      openMenuFromPayload({
+        x: payload.x,
+        y: payload.y,
+        selectionText: payload.selectionText,
+        misspelledWord: misspelled,
+        dictionarySuggestions: payload.dictionarySuggestions ?? [],
+        isEditable: payload.isEditable !== false && (ed?.isEditable ?? true),
+        word: payload.word,
       });
     });
-    const unsubLegacy = window.folioDesk?.onThesaurus?.((payload) => {
+
+    const unsubLegacy = window.folioDesk.onThesaurus?.((payload) => {
       openMenuFromPayload({
         x: payload.x ?? window.innerWidth / 2 - 120,
         y: payload.y ?? window.innerHeight / 3,
@@ -300,12 +247,14 @@ export function WordToolsHost({
       });
       void fetchThesaurus(payload.word);
     });
+
     return () => {
       unsub?.();
       unsubLegacy?.();
     };
-  }, [fetchThesaurus, openMenuFromPayload, rememberSpan]);
+  }, [fetchThesaurus, openMenuFromPayload]);
 
+  // Browser: leave Chromium’s native spell menu alone (no preventDefault).
   const resolveReplaceRange = useCallback((): ReplaceSpan | null => {
     const ed = editorRef.current;
     if (!ed || ed.isDestroyed) return null;
@@ -447,6 +396,23 @@ export function WordToolsHost({
     [],
   );
 
+  const splitHere = useCallback(() => {
+    const ed = editorRef.current;
+    const coords = menuCoordsRef.current;
+    // Right-click doesn't always move the caret — cut where the menu opened.
+    const pos =
+      ed && !ed.isDestroyed && coords
+        ? ed.view.posAtCoords({ left: coords.x, top: coords.y })?.pos
+        : undefined;
+    closeMenu();
+    onSplitChapter?.(pos ?? undefined);
+  }, [closeMenu, onSplitChapter]);
+
+  const mergeUp = useCallback(() => {
+    closeMenu();
+    onMergeChapterUp?.();
+  }, [closeMenu, onMergeChapterUp]);
+
   return (
     <EditorContextMenu
       state={menu}
@@ -467,6 +433,9 @@ export function WordToolsHost({
       onCopy={() => runEdit("copy")}
       onPaste={() => runEdit("paste")}
       onSelectAll={() => runEdit("selectAll")}
+      onSplitChapter={onSplitChapter ? splitHere : undefined}
+      onMergeChapterUp={onMergeChapterUp ? mergeUp : undefined}
+      canMergeChapterUp={canMergeChapterUp}
     />
   );
 }

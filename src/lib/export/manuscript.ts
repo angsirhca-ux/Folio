@@ -10,12 +10,29 @@ export type ManuscriptInlineRun = {
   italic?: boolean;
 };
 
+/** Paragraph / heading alignment from the manuscript (POV names, etc.). */
+export type ManuscriptAlign = "left" | "center" | "right";
+
 export interface ManuscriptBlock {
   type: "heading" | "paragraph" | "scene-break" | "blockquote";
   level?: 1 | 2 | 3;
   /** Plain text (concatenation of runs). */
   text: string;
   runs?: ManuscriptInlineRun[];
+  align?: ManuscriptAlign;
+}
+
+function parseAlignFromAttrs(attrs: string): ManuscriptAlign | undefined {
+  const data = /data-text-align\s*=\s*["'](left|center|right)["']/i.exec(attrs);
+  if (data) return data[1].toLowerCase() as ManuscriptAlign;
+  const style = /text-align\s*:\s*(left|center|right)/i.exec(attrs);
+  if (style) return style[1].toLowerCase() as ManuscriptAlign;
+  return undefined;
+}
+
+function alignAttr(align?: ManuscriptAlign): string {
+  if (!align || align === "left") return "";
+  return ` data-text-align="${align}" style="text-align: ${align}"`;
 }
 
 /** Strip tags and decode common entities for plain text. */
@@ -148,12 +165,19 @@ function blockFromInner(
 ): ManuscriptBlock | null {
   const runs = parseInlineRuns(inner);
   const text = runsPlainText(runs);
+  const align = parseAlignFromAttrs(classAttr);
 
   if (!text && tag === "p") return null;
 
   if (tag.startsWith("h")) {
     const level = Number(tag[1]) as 1 | 2 | 3;
-    return { type: "heading", level, text, runs: runs.length ? runs : undefined };
+    return {
+      type: "heading",
+      level,
+      text,
+      runs: runs.length ? runs : undefined,
+      align,
+    };
   }
 
   if (tag === "blockquote") {
@@ -172,6 +196,7 @@ function blockFromInner(
     type: "paragraph",
     text,
     runs: runs.length ? runs : undefined,
+    align,
   };
 }
 
@@ -288,7 +313,9 @@ export function chapterToXhtmlBody(
   for (const block of blocks) {
     if (block.type === "heading") {
       const level = block.level ?? 1;
-      parts.push(`<h${level}>${blockToXhtmlInner(block)}</h${level}>`);
+      parts.push(
+        `<h${level}${alignAttr(block.align)}>${blockToXhtmlInner(block)}</h${level}>`,
+      );
     } else if (block.type === "scene-break") {
       if (style === "blank") {
         parts.push(`<p class="scene-break scene-break-blank">&#160;</p>`);
@@ -302,7 +329,9 @@ export function chapterToXhtmlBody(
         `<blockquote><p>${blockToXhtmlInner(block)}</p></blockquote>`,
       );
     } else {
-      parts.push(`<p>${blockToXhtmlInner(block)}</p>`);
+      parts.push(
+        `<p${alignAttr(block.align)}>${blockToXhtmlInner(block)}</p>`,
+      );
     }
   }
 

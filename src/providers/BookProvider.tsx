@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { AppSettings, Book, BookCompileSettings, BookFrontMatter, Chapter, ChapterCompileSettings, Character, DevelopmentalMemoryNote, DevelopmentalPass, DumpPage, EncyclopediaEntry, EncyclopediaStack, FamilyTree, Location, ManuscriptIndexData, PlotThread, ResearchEntry, StoryMap, StoryMapLabel, StoryMapPath, StoryMapPin, StoryMapRegion, ThemeId, TrashedBook, BetaMemoryNote, BetaReview, CritiqueMemoryNote, CritiquePackId, CritiqueReview } from "@/lib/types";
+import type { AppSettings, Book, BookCompileSettings, BookFrontMatter, BookPublishMeta, Chapter, ChapterCompileSettings, Character, DevelopmentalMemoryNote, DevelopmentalPass, DumpPage, EncyclopediaEntry, EncyclopediaStack, FamilyTree, Location, ManuscriptIndexData, PlotThread, ResearchEntry, StoryMap, StoryMapLabel, StoryMapPath, StoryMapPin, StoryMapRegion, ThemeId, TrashedBook, BetaMemoryNote, BetaReview, CritiqueMemoryNote, CritiquePackId, CritiqueReview, StyleCompareReview, StyleProfile, StyleReference } from "@/lib/types";
 import {
   createId,
   createBookInLibrary,
@@ -18,6 +18,7 @@ import {
   deleteSeriesFromLibrary,
   duplicateBookInLibrary,
   emptyLibraryTrash,
+  initLibraryStore,
   loadLibrary,
   loadSettings,
   purgeBookFromTrash,
@@ -81,12 +82,17 @@ import { themes } from "@/lib/themes";
 import { parsedToBook } from "@/lib/import/parse";
 import type { ParsedManuscript } from "@/lib/import/types";
 import {
+  demoteLeadingChapterHeading,
   extractChapterHeading,
+  prependChapterHeading,
   renumberNumberedChapters,
   replaceChapterHeading,
   syncChapterTitleField,
 } from "@/lib/chapterHeading";
-import { moveChapterBetweenBooks } from "@/lib/chapters";
+import {
+  moveChapterBetweenBooks,
+  stripChapterMetadataFromBook,
+} from "@/lib/chapters";
 import { appendPrivateNote } from "@/lib/developmentalEditor";
 import { countWords } from "@/lib/utils";
 import { flushManuscriptPending } from "@/lib/manuscriptPendingFlush";
@@ -190,6 +196,13 @@ import {
 } from "@/lib/developmentalEditor";
 import { mergeBetaReview } from "@/lib/betaReaders";
 import { mergeCritiqueReview } from "@/lib/critique";
+import {
+  applyStyleProfile,
+  emptyStyleCompare,
+  mergeStyleCompareReview,
+  removeStyleReference,
+  upsertStyleReference,
+} from "@/lib/styleCompare";
 import { createDumpPage, emptyDump } from "@/lib/dump";
 import {
   clampGoalTarget,
@@ -237,6 +250,7 @@ interface BookContextValue {
   setAuthor: (author: string) => void;
   updateCompileSettings: (settings: BookCompileSettings) => void;
   updateFrontMatter: (partial: Partial<BookFrontMatter>) => void;
+  updatePublish: (partial: Partial<BookPublishMeta>) => void;
   /** Pass chapterId when flushing from an editor instance so chapter switches don't mis-attribute prose. */
   updateChapterContent: (content: string, chapterId?: string) => void;
   updateChapterTitle: (chapterId: string, title: string) => void;
@@ -248,6 +262,16 @@ interface BookContextValue {
   updateChapterNotes: (notes: string) => void;
   appendChapterNotes: (chapterId: string, addition: string) => void;
   addChapter: (afterChapterId?: string) => void;
+  /** Cut a chapter in two: head stays put, tail becomes the next chapter. */
+  splitChapter: (
+    chapterId: string,
+    split: { before: string; after: string; afterTitle?: string | null },
+  ) => string;
+  /**
+   * Fold a chapter's prose onto the end of the one above it.
+   * Returns the surviving chapter id, or null when there is nothing above.
+   */
+  mergeChapterUp: (chapterId: string) => string | null;
   /** Retitle “Chapter N” entries to match current order (custom names left alone). */
   renumberChapters: () => void;
   deleteChapter: (chapterId: string) => void;
@@ -589,6 +613,17 @@ interface BookContextValue {
     chapterId: string,
   ) => void;
   clearCritiqueReviews: () => void;
+  /** Style Compare — pasted references + hard-learned profiles. */
+  upsertStyleReference: (reference: StyleReference) => void;
+  removeStyleReference: (referenceId: string) => void;
+  setActiveStyleReference: (referenceId: string | null) => void;
+  applyStyleCompareLearn: (referenceId: string, profile: StyleProfile) => void;
+  applyStyleCompareReview: (review: StyleCompareReview) => void;
+  clearStyleCompareReviewForChapter: (
+    referenceId: string,
+    chapterId: string,
+  ) => void;
+  clearStyleCompareReviews: () => void;
   selectDumpPage: (pageId: string) => void;
   addDumpPage: (title?: string) => string;
   deleteDumpPage: (pageId: string) => void;
@@ -727,25 +762,32 @@ export function BookProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const lib = loadLibrary();
-    const active =
-      lib.books.find((b) => b.id === lib.activeBookId) ?? lib.books[0];
-    setBook(active);
-    setLibraryBooks(lib.books);
-    setLibraryTrash(lib.trash);
-    setLibrarySeries(lib.series ?? []);
-    setSettings(loadSettings());
-    setHydrated(true);
-    setLastSavedAt(Date.now());
-    setIsDirty(false);
-    const wc = active.chapters.reduce(
-      (sum, ch) => sum + countWords(ch.content ?? ""),
-      0,
-    );
-    setSessionBaseline(wc);
-    window.setTimeout(() => {
-      skipDirtyRef.current = false;
-    }, 0);
+    let cancelled = false;
+    void (async () => {
+      const lib = await initLibraryStore();
+      if (cancelled) return;
+      const active =
+        lib.books.find((b) => b.id === lib.activeBookId) ?? lib.books[0];
+      setBook(active);
+      setLibraryBooks(lib.books);
+      setLibraryTrash(lib.trash);
+      setLibrarySeries(lib.series ?? []);
+      setSettings(loadSettings());
+      setHydrated(true);
+      setLastSavedAt(Date.now());
+      setIsDirty(false);
+      const wc = active.chapters.reduce(
+        (sum, ch) => sum + countWords(ch.content ?? ""),
+        0,
+      );
+      setSessionBaseline(wc);
+      window.setTimeout(() => {
+        skipDirtyRef.current = false;
+      }, 0);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Keep cast + atlas wikis in sync when manuscript / scene tags change
@@ -1183,6 +1225,32 @@ export function BookProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const updateChapterContent = useCallback(
+    (content: string, chapterId?: string) => {
+      updateBook((b) => {
+        const targetId = chapterId ?? b.activeChapterId;
+        return {
+          ...b,
+          chapters: b.chapters.map((c) => {
+            if (c.id !== targetId) return c;
+            const heading = extractChapterHeading(content);
+            const title =
+              heading === null || heading === "" ? c.title : heading;
+            if (c.content === content && c.title === title) return c;
+            // Keep scene-card sync off the typing path — debounced separately.
+            return {
+              ...c,
+              content,
+              title,
+              updatedAt: Date.now(),
+            };
+          }),
+        };
+      });
+    },
+    [updateBook],
+  );
+
   const updateSettings = useCallback((partial: Partial<AppSettings>) => {
     setSettings((prev) => (prev ? { ...prev, ...partial } : prev));
   }, []);
@@ -1315,27 +1383,12 @@ export function BookProvider({ children }: { children: ReactNode }) {
           ...b,
           frontMatter: { ...(b.frontMatter ?? {}), ...partial },
         })),
-      updateChapterContent: (content, chapterId) =>
-        updateBook((b) => {
-          const targetId = chapterId ?? b.activeChapterId;
-          return {
-            ...b,
-            chapters: b.chapters.map((c) => {
-              if (c.id !== targetId) return c;
-              const heading = extractChapterHeading(content);
-              const title =
-                heading === null || heading === "" ? c.title : heading;
-              if (c.content === content && c.title === title) return c;
-              // Keep scene-card sync off the typing path — debounced separately.
-              return {
-                ...c,
-                content,
-                title,
-                updatedAt: Date.now(),
-              };
-            }),
-          };
-        }),
+      updatePublish: (partial) =>
+        updateBook((b) => ({
+          ...b,
+          publish: { ...(b.publish ?? {}), ...partial },
+        })),
+      updateChapterContent,
       updateChapterTitle: (chapterId, title) =>
         updateBook((b) => ({
           ...b,
@@ -1419,6 +1472,98 @@ export function BookProvider({ children }: { children: ReactNode }) {
           ]);
           return { ...b, activeChapterId: id, chapters };
         });
+      },
+      splitChapter: (chapterId, split) => {
+        const id = createId();
+        updateBook((b) => {
+          const index = b.chapters.findIndex((c) => c.id === chapterId);
+          if (index < 0) return b;
+          const source = b.chapters[index];
+
+          const keptHeading = extractChapterHeading(split.before)?.trim();
+          const keptTitle = keptHeading || source.title;
+          const movedTitle = split.afterTitle?.trim() || `Chapter ${index + 2}`;
+
+          const kept = syncScenesFromManuscript({
+            ...source,
+            title: keptTitle,
+            content: keptHeading
+              ? split.before
+              : prependChapterHeading(split.before, keptTitle),
+            updatedAt: Date.now(),
+          });
+          const moved = syncScenesFromManuscript({
+            id,
+            title: movedTitle,
+            summary: "",
+            content: split.afterTitle?.trim()
+              ? split.after
+              : prependChapterHeading(split.after, movedTitle),
+            notes: "",
+            scenes: [],
+            compile: source.compile ? { ...source.compile } : undefined,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+
+          const chapters = renumberNumberedChapters([
+            ...b.chapters.slice(0, index),
+            kept,
+            moved,
+            ...b.chapters.slice(index + 1),
+          ]);
+          return { ...b, chapters, activeChapterId: id };
+        });
+        return id;
+      },
+      mergeChapterUp: (chapterId) => {
+        const at = book?.chapters.findIndex((c) => c.id === chapterId) ?? -1;
+        if (at <= 0) return null;
+        const keepId = book!.chapters[at - 1]!.id;
+
+        const pending = flushManuscriptPending();
+        updateBook((b) => {
+          let chapters = b.chapters;
+          if (pending?.documentId && pending.html != null) {
+            chapters = chapters.map((c) =>
+              c.id === pending.documentId
+                ? { ...c, content: pending.html, updatedAt: Date.now() }
+                : c,
+            );
+          }
+
+          const index = chapters.findIndex((c) => c.id === chapterId);
+          if (index <= 0) return b;
+          const source = chapters[index];
+          const target = chapters[index - 1];
+
+          const merged = syncScenesFromManuscript({
+            ...target,
+            content: `${target.content}${demoteLeadingChapterHeading(source.content ?? "")}`,
+            summary: target.summary || source.summary,
+            notes: (source.notes ?? "").trim()
+              ? appendPrivateNote(target.notes ?? "", source.notes.trim())
+              : target.notes,
+            scenes: [...(target.scenes ?? []), ...(source.scenes ?? [])],
+            updatedAt: Date.now(),
+          });
+
+          const next = renumberNumberedChapters([
+            ...chapters.slice(0, index - 1),
+            merged,
+            ...chapters.slice(index + 1),
+          ]);
+          return stripChapterMetadataFromBook(
+            {
+              ...b,
+              chapters: next,
+              activeChapterId:
+                b.activeChapterId === chapterId ? merged.id : b.activeChapterId,
+            },
+            chapterId,
+          );
+        });
+        return keepId;
       },
       renumberChapters: () => {
         const pending = flushManuscriptPending();
@@ -3086,6 +3231,66 @@ export function BookProvider({ children }: { children: ReactNode }) {
             reviews: [],
           },
         })),
+      upsertStyleReference: (reference) =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: upsertStyleReference(
+            b.styleCompare ?? emptyStyleCompare(),
+            reference,
+          ),
+        })),
+      removeStyleReference: (referenceId) =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: removeStyleReference(
+            b.styleCompare ?? emptyStyleCompare(),
+            referenceId,
+          ),
+        })),
+      setActiveStyleReference: (referenceId) =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: {
+            ...(b.styleCompare ?? emptyStyleCompare()),
+            activeReferenceId: referenceId,
+          },
+        })),
+      applyStyleCompareLearn: (referenceId, profile) =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: applyStyleProfile(
+            b.styleCompare ?? emptyStyleCompare(),
+            referenceId,
+            profile,
+          ),
+        })),
+      applyStyleCompareReview: (review) =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: mergeStyleCompareReview(
+            b.styleCompare ?? emptyStyleCompare(),
+            review,
+          ),
+        })),
+      clearStyleCompareReviewForChapter: (referenceId, chapterId) =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: {
+            ...(b.styleCompare ?? emptyStyleCompare()),
+            reviews: (b.styleCompare?.reviews ?? []).filter(
+              (r) =>
+                !(r.referenceId === referenceId && r.chapterId === chapterId),
+            ),
+          },
+        })),
+      clearStyleCompareReviews: () =>
+        updateBook((b) => ({
+          ...b,
+          styleCompare: {
+            ...(b.styleCompare ?? emptyStyleCompare()),
+            reviews: [],
+          },
+        })),
       selectDumpPage: (pageId) =>
         updateBook((b) => {
           const dump = b.dump ?? emptyDump();
@@ -3488,6 +3693,7 @@ export function BookProvider({ children }: { children: ReactNode }) {
     libraryTrash,
     librarySeries,
     updateBook,
+    updateChapterContent,
     updateSettings,
     focusScene,
     sceneFocus,

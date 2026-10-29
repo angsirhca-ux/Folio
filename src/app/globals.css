@@ -143,6 +143,7 @@ body {
   font-size: 1.55em;
   line-height: 1.3;
   margin: 1.75em 0 0.7em;
+  text-align: center;
   color: var(--ink);
 }
 
@@ -151,6 +152,7 @@ body {
   font-weight: 400;
   font-size: 1.25em;
   margin: 1.5em 0 0.55em;
+  text-align: center;
 }
 
 .manuscript-editor p {
@@ -159,17 +161,37 @@ body {
   position: relative;
 }
 
-/* Justify body prose only — scene breaks and ornaments must stay centered. */
-.manuscript-editor .ProseMirror > p:not(.scene-break):not([data-type="scene-break"]) {
+/* Justify body prose only — scene breaks, centered POV names, and ornaments
+   must stay centered. text-align-last:left is why a short name alone used to
+   stick to the left edge like the first word of a paragraph.
+   Keep hyphens off: CSS auto-hyphenation inserts soft hyphens that break
+   Chromium/Electron spellcheck underlines and suggestions. */
+.manuscript-editor .ProseMirror > p:not(.scene-break):not([data-type="scene-break"]):not([data-text-align="center"]):not([data-text-align="right"]) {
   text-align: justify;
   text-align-last: left;
   text-justify: inter-word;
-  hyphens: auto;
-  -webkit-hyphens: auto;
+  hyphens: manual;
+  -webkit-hyphens: manual;
+}
+
+/* Centered POV / ornament lines — full line, no indent, no last-line pull. */
+.manuscript-editor .ProseMirror > p[data-text-align="center"] {
+  text-align: center !important;
+  text-align-last: center !important;
+  text-indent: 0 !important;
+  text-justify: auto !important;
+  hyphens: none !important;
+  -webkit-hyphens: none !important;
+}
+
+.manuscript-editor .ProseMirror > p[data-text-align="right"] {
+  text-align: right !important;
+  text-align-last: right !important;
+  text-indent: 0 !important;
 }
 
 /* Novel rhythm: indent, no blank line between body paragraphs */
-.manuscript-editor .ProseMirror > p + p:not(.scene-break):not([data-type="scene-break"]) {
+.manuscript-editor .ProseMirror > p + p:not(.scene-break):not([data-type="scene-break"]):not([data-text-align="center"]):not([data-text-align="right"]) {
   text-indent: 1.5em;
   margin-top: 0;
 }
@@ -179,7 +201,9 @@ body {
 .manuscript-editor h2 + p,
 .manuscript-editor h3 + p,
 .manuscript-editor hr + p,
-.manuscript-editor .scene-break + p {
+.manuscript-editor .scene-break + p,
+.manuscript-editor .ProseMirror > p[data-text-align="center"],
+.manuscript-editor .ProseMirror > p[data-text-align="right"] {
   text-indent: 0;
 }
 
@@ -320,7 +344,6 @@ body {
   border-radius: 2px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  transition: background 0.25s var(--ease-apple);
 }
 
 .manuscript-editor .review-highlight-active {
@@ -394,7 +417,6 @@ body {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   cursor: text;
-  transition: border-color 0.2s var(--ease-apple), background 0.2s var(--ease-apple);
 }
 
 .manuscript-editor .mention-hint:hover {

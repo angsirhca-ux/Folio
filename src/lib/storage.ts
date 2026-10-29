@@ -49,18 +49,102 @@ import {
 } from "./developmentalEditor";
 import { emptyBetaReaders, ensureBetaReaders } from "./betaReaders";
 import { emptyCritique, ensureCritique } from "./critique";
+import { emptyStyleCompare, ensureStyleCompare } from "./styleCompare";
 import { emptyDump, ensureBookDump } from "./dump";
 import { emptyStoryMap, ensureBookMap, sampleMapForLocations } from "./map";
 import { emptyGoals, ensureBookGoals } from "./goals";
 import { ensureBookPlotThreads } from "./plotThreads";
 import { ensureLibrarySeries, hydrateSeries } from "./series";
 import { syncChapterTitleField } from "./chapterHeading";
+import {
+  loadLibraryDurable,
+  saveLibraryDurable,
+} from "./libraryPersistence";
 
 const BOOK_KEY = "folio:book";
 const LIBRARY_KEY = "folio:library";
 const SETTINGS_KEY = "folio:settings";
 
 export { createId, bookWordCount, bookSceneCount };
+
+/** In-memory shelf — filled by initLibraryStore() before the UI hydrates. */
+let libraryCache: FolioLibrary | null = null;
+let persistChain: Promise<void> = Promise.resolve();
+
+function enqueueLibraryPersist(library: FolioLibrary) {
+  persistChain = persistChain
+    .then(() => saveLibraryDurable(library))
+    .catch((err) => {
+      console.error("Folio library persist failed", err);
+    });
+}
+
+/**
+ * Load the durable shelf (Electron file → IndexedDB → localStorage) into the
+ * sync cache. Must run once before BookProvider paints the shelf.
+ */
+export async function initLibraryStore(): Promise<FolioLibrary> {
+  if (typeof window === "undefined") {
+    libraryCache = emptyLibrary();
+    return libraryCache;
+  }
+
+  const { library, corruptLocal } = await loadLibraryDurable();
+  if (library && library.books.length > 0) {
+    libraryCache = hydrateLibrary(library);
+    // Migrate off fragile localStorage-only shelves.
+    enqueueLibraryPersist(libraryCache);
+    if (corruptLocal) {
+      try {
+        localStorage.removeItem(LIBRARY_KEY);
+      } catch {
+        /* ignore */
+      }
+    }
+    return libraryCache;
+  }
+
+  // Fall back to legacy sync path (may create a sample shelf).
+  const fallback = loadLibraryFromLocalStorage();
+  libraryCache = fallback;
+  enqueueLibraryPersist(fallback);
+  return fallback;
+}
+
+function loadLibraryFromLocalStorage(): FolioLibrary {
+  if (typeof window === "undefined") {
+    return emptyLibrary();
+  }
+  try {
+    const raw = localStorage.getItem(LIBRARY_KEY);
+    if (raw) {
+      return hydrateLibrary(JSON.parse(raw) as FolioLibrary);
+    }
+
+    const legacy = localStorage.getItem(BOOK_KEY);
+    if (legacy) {
+      const book = hydrateBook(JSON.parse(legacy) as Book);
+      const library: FolioLibrary = {
+        version: 1,
+        activeBookId: book.id,
+        books: [book],
+        series: [],
+        trash: [],
+      };
+      return library;
+    }
+
+    return emptyLibrary();
+  } catch {
+    // Corrupt localStorage — do NOT invent a sample shelf that later overwrites
+    // a good durable copy. Return a temporary empty sample for the UI only;
+    // callers that have durable data should prefer initLibraryStore().
+    console.error(
+      "Folio: local library JSON is corrupt. Restore from Backup or the Shape folder mirror.",
+    );
+    return emptyLibrary();
+  }
+}
 
 function withScenes(chapter: Omit<Chapter, "scenes"> & { scenes?: Scene[] }): Chapter {
   return ensureChapterScenes({
@@ -99,6 +183,7 @@ export function createEmptyBook(): Book {
     developmentalEditor: emptyDevelopmentalEditor(),
     betaReaders: emptyBetaReaders(),
     critique: emptyCritique(),
+    styleCompare: emptyStyleCompare(),
     dump: emptyDump(),
     seriesId: null,
     plotThreads: [],
@@ -381,6 +466,7 @@ export function createSampleBook(): Book {
     developmentalEditor: emptyDevelopmentalEditor(),
     betaReaders: emptyBetaReaders(),
     critique: emptyCritique(),
+    styleCompare: emptyStyleCompare(),
     dump: emptyDump(),
     seriesId: null,
     plotThreads: [],
@@ -440,6 +526,7 @@ function hydrateBook(
     developmentalEditor?: Book["developmentalEditor"];
     betaReaders?: Book["betaReaders"];
     critique?: Book["critique"];
+    styleCompare?: Book["styleCompare"];
     dump?: Book["dump"];
     map?: Book["map"];
     maps?: Book["maps"];
@@ -451,48 +538,50 @@ function hydrateBook(
   },
 ): Book {
   return ensureBookDump(
-    ensureCritique(
-      ensureBetaReaders(
-        ensureBookPlotThreads(
-          ensureBookGoals(
-            ensureBookMap(
-              ensureDevelopmentalEditor(
-                ensureBookTrash(
-                  ensureBookManuscriptIndex(
-                    ensureBookSoundtrack(
-                      ensureBookChronicle(
-                        syncEncyclopediaFromManuscript(
-                          ensureBookResearch(
-                            ensureBookEncyclopedia(
-                              ensureBookFamilyTrees(
-                                ensureBookLocations(
-                                  ensureBookCharacters({
-                                    ...book,
-                                    seriesId: book.seriesId ?? null,
-                                    plotThreads: book.plotThreads ?? [],
-                                    manuscriptIndex: book.manuscriptIndex,
-                                    map: book.map ?? emptyStoryMap(),
-                                    maps: book.maps,
-                                    activeMapId: book.activeMapId,
-                                    encyclopedia: book.encyclopedia ?? [],
-                                    encyclopediaStacks: book.encyclopediaStacks ?? [],
-                                    chronicle: book.chronicle ?? [],
-                                    soundtrack: book.soundtrack ?? [],
-                                    soundtrackArc: book.soundtrackArc ?? "",
-                                    soundtrackTaste: book.soundtrackTaste ?? [],
-                                    familyTrees: book.familyTrees ?? [],
-                                    research: book.research ?? [],
-                                    chapters: book.chapters.map((c) =>
-                                      withScenes(
-                                        syncChapterTitleField({
-                                          ...c,
-                                          summary: c.summary ?? "",
-                                          notes: c.notes ?? "",
-                                          scenes: c.scenes ?? [],
-                                        }),
+    ensureStyleCompare(
+      ensureCritique(
+        ensureBetaReaders(
+          ensureBookPlotThreads(
+            ensureBookGoals(
+              ensureBookMap(
+                ensureDevelopmentalEditor(
+                  ensureBookTrash(
+                    ensureBookManuscriptIndex(
+                      ensureBookSoundtrack(
+                        ensureBookChronicle(
+                          syncEncyclopediaFromManuscript(
+                            ensureBookResearch(
+                              ensureBookEncyclopedia(
+                                ensureBookFamilyTrees(
+                                  ensureBookLocations(
+                                    ensureBookCharacters({
+                                      ...book,
+                                      seriesId: book.seriesId ?? null,
+                                      plotThreads: book.plotThreads ?? [],
+                                      manuscriptIndex: book.manuscriptIndex,
+                                      map: book.map ?? emptyStoryMap(),
+                                      maps: book.maps,
+                                      activeMapId: book.activeMapId,
+                                      encyclopedia: book.encyclopedia ?? [],
+                                      encyclopediaStacks: book.encyclopediaStacks ?? [],
+                                      chronicle: book.chronicle ?? [],
+                                      soundtrack: book.soundtrack ?? [],
+                                      soundtrackArc: book.soundtrackArc ?? "",
+                                      soundtrackTaste: book.soundtrackTaste ?? [],
+                                      familyTrees: book.familyTrees ?? [],
+                                      research: book.research ?? [],
+                                      chapters: book.chapters.map((c) =>
+                                        withScenes(
+                                          syncChapterTitleField({
+                                            ...c,
+                                            summary: c.summary ?? "",
+                                            notes: c.notes ?? "",
+                                            scenes: c.scenes ?? [],
+                                          }),
+                                        ),
                                       ),
-                                    ),
-                                  } as Book),
+                                    } as Book),
+                                  ),
                                 ),
                               ),
                             ),
@@ -542,48 +631,39 @@ function hydrateLibrary(raw: Partial<FolioLibrary> & { books?: Book[] }): FolioL
 }
 
 export function loadLibrary(): FolioLibrary {
+  if (libraryCache) {
+    return libraryCache;
+  }
   if (typeof window === "undefined") {
     return emptyLibrary();
   }
-  try {
-    const raw = localStorage.getItem(LIBRARY_KEY);
-    if (raw) {
-      return hydrateLibrary(JSON.parse(raw) as FolioLibrary);
-    }
-
-    // Migrate legacy single-book storage.
-    const legacy = localStorage.getItem(BOOK_KEY);
-    if (legacy) {
-      const book = hydrateBook(JSON.parse(legacy) as Book);
-      const library: FolioLibrary = {
-        version: 1,
-        activeBookId: book.id,
-        books: [book],
-        series: [],
-        trash: [],
-      };
-      saveLibrary(library);
-      return library;
-    }
-
-    const library = emptyLibrary();
-    saveLibrary(library);
-    return library;
-  } catch {
-    return emptyLibrary();
-  }
+  // Sync callers before initLibraryStore — best-effort local only.
+  const library = loadLibraryFromLocalStorage();
+  libraryCache = library;
+  return library;
 }
 
 export function saveLibrary(library: FolioLibrary): void {
   if (typeof window === "undefined") return;
-  localStorage.setItem(LIBRARY_KEY, JSON.stringify(library));
-  // Keep legacy key in sync for safety / older tooling.
+  if (!Array.isArray(library.books) || library.books.length === 0) {
+    console.error("Folio refused to save an empty library shelf.");
+    return;
+  }
+  libraryCache = library;
+
+  // Keep a small active-book pointer for legacy tooling.
   const active =
     library.books.find((b) => b.id === library.activeBookId) ??
     library.books[0];
   if (active) {
-    localStorage.setItem(BOOK_KEY, JSON.stringify(active));
+    try {
+      localStorage.setItem(BOOK_KEY, JSON.stringify(active));
+    } catch {
+      /* active book alone may also be large — durable store still has it */
+    }
   }
+
+  enqueueLibraryPersist(library);
 }
 
 export function loadBook(): Book {
@@ -597,41 +677,22 @@ export function loadBook(): Book {
 /** Persist the active manuscript and keep the library shelf in sync. */
 export function saveBook(book: Book): void {
   if (typeof window === "undefined") return;
-  // Fast path: patch localStorage without re-hydrating every book in the library.
-  // Full loadLibrary() was the autosave hitch on large shelves.
-  try {
-    const raw = localStorage.getItem(LIBRARY_KEY);
-    if (raw) {
-      const library = JSON.parse(raw) as FolioLibrary;
-      const prior = Array.isArray(library.books) ? library.books : [];
-      const exists = prior.some((b) => b && b.id === book.id);
-      const books = exists
-        ? prior.map((b) => (b && b.id === book.id ? book : b))
-        : [...prior, book];
-      const next: FolioLibrary = {
-        version: 1,
-        activeBookId: book.id,
-        books: books as Book[],
-        series: library.series ?? [],
-        trash: library.trash ?? [],
-      };
-      localStorage.setItem(LIBRARY_KEY, JSON.stringify(next));
-      localStorage.setItem(BOOK_KEY, JSON.stringify(book));
-      return;
-    }
-  } catch {
-    /* fall through to hydrate path */
-  }
-
+  // Patch the in-memory shelf (and durable backends via saveLibrary).
+  // Never re-parse a possibly truncated localStorage blob on the hot path.
   const library = loadLibrary();
-  const exists = library.books.some((b) => b.id === book.id);
+  const prior = Array.isArray(library.books) ? library.books : [];
+  const exists = prior.some((b) => b && b.id === book.id);
   const books = exists
-    ? library.books.map((b) => (b.id === book.id ? book : b))
-    : [...library.books, book];
+    ? prior.map((b) => (b && b.id === book.id ? book : b))
+    : [...prior, book];
+  // Guard: if the cache somehow only has a sample and we're saving a known
+  // manuscript that isn't on it, still add rather than replace blindly.
   saveLibrary({
-    ...library,
+    version: 1,
     activeBookId: book.id,
-    books,
+    books: books as Book[],
+    series: library.series ?? [],
+    trash: library.trash ?? [],
   });
 }
 
