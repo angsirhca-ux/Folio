@@ -5,7 +5,10 @@ import { BookOpen, ChevronRight, X } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { useBook } from "@/providers/BookProvider";
-import { compileOptionsForBook } from "@/lib/export/compile";
+import {
+  compileOptionsForBook,
+  type CompileOptions,
+} from "@/lib/export/compile";
 import { buildBookPreviewSections } from "@/lib/export/preview";
 import { previewStylesheet } from "@/lib/format/tokens";
 import { cn } from "@/lib/utils";
@@ -14,13 +17,20 @@ export function BookPreviewDialog({
   open,
   onClose,
   onOpenExport,
+  compileOptions,
 }: {
   open: boolean;
   onClose: () => void;
   onOpenExport?: () => void;
+  /** When opened from Export, pass the dialog's live options. */
+  compileOptions?: CompileOptions | null;
 }) {
   const { book } = useBook();
-  const options = useMemo(() => compileOptionsForBook(book), [book]);
+  const options = useMemo(
+    () => compileOptions ?? compileOptionsForBook(book),
+    [book, compileOptions],
+  );
+  const paper = book.publish?.paper === "cream" ? "cream" : "white";
   const sections = useMemo(
     () => buildBookPreviewSections(book, options),
     [book, options],
@@ -69,8 +79,9 @@ export function BookPreviewDialog({
                 {book.title.trim() || "Untitled Manuscript"}
               </h2>
               <p className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
-                {presetLabel} · {sections.filter((s) => s.kind === "chapter").length}{" "}
-                chapters
+                {presetLabel} ·{" "}
+                {sections.filter((s) => s.kind === "chapter").length} chapters
+                · one sheet per section
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -131,7 +142,14 @@ export function BookPreviewDialog({
                         ) : (
                           <span className="w-3 shrink-0" />
                         )}
-                        <span className="truncate">{section.title}</span>
+                        <span
+                          className={cn(
+                            "truncate",
+                            section.kind === "blank" && "italic opacity-60",
+                          )}
+                        >
+                          {section.title}
+                        </span>
                       </button>
                     </li>
                   );
@@ -141,7 +159,7 @@ export function BookPreviewDialog({
 
             <div
               data-folio-scroll
-              className="folio-scroll min-h-0 flex-1 overflow-y-auto bg-[#f7f3ea]"
+              className="folio-scroll min-h-0 flex-1 overflow-y-auto bg-[#ebe6dc]"
             >
               {sections.length === 0 ? (
                 <p className="px-6 py-12 text-center font-[family-name:var(--font-ui)] text-sm text-[var(--ink-muted)]">
@@ -149,19 +167,27 @@ export function BookPreviewDialog({
                   include at least one chapter.
                 </p>
               ) : (
-                <div className="mx-auto max-w-[42rem] bg-[#fffdf8] shadow-[0_0_0_1px_rgba(45,42,38,0.06),0_24px_48px_rgba(45,42,38,0.08)]">
-                  <style>{previewStylesheet(options.preset)}</style>
+                <>
+                  <style>
+                    {previewStylesheet(
+                      options.preset,
+                      options.blackAndWhite,
+                      paper,
+                    )}
+                  </style>
                   <div className="book-preview-root">
                     {sections.map((section) => (
-                      <div
+                      <article
                         key={section.id}
                         id={`preview-${section.id}`}
+                        className="book-preview-page"
+                        data-kind={section.kind}
                         onClick={() => setActiveId(section.id)}
                         dangerouslySetInnerHTML={{ __html: section.html }}
                       />
                     ))}
                   </div>
-                </div>
+                </>
               )}
             </div>
           </div>

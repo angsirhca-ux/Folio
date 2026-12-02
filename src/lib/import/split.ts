@@ -1,3 +1,4 @@
+import { defaultChapterTitle } from "@/lib/chapterHeading";
 import type { ImportBlock } from "./types";
 
 const CHAPTER_HEADING =
@@ -152,7 +153,8 @@ export function splitBlocksIntoChapters(
     if (opensChapter) {
       if (started || current.length > 0) flush();
       currentTitle =
-        normalizeHeadingText(block.text) || `Chapter ${chapters.length + 1}`;
+        normalizeHeadingText(block.text) ||
+        defaultChapterTitle(chapters.length + 1);
       current = [{ type: "heading", level: 1, text: currentTitle }];
       started = true;
       continue;

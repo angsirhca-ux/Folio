@@ -7,7 +7,6 @@ interface ShortcutHandlers {
   onToggleSidebar?: () => void;
   onToggleFullscreen?: () => void;
   onOpenSettings?: () => void;
-  onToggleToolbar?: () => void;
   onToggleNotes?: () => void;
   onToggleInspector?: () => void;
   onToggleGoals?: () => void;
@@ -131,13 +130,6 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
       if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
         e.preventDefault();
         handlers.onOpenPreview?.();
-      }
-
-      // ⌘/ — toggle formatting toolbar
-      if (mod && e.key === "/") {
-        e.preventDefault();
-        handlers.onToggleToolbar?.();
-        return;
       }
 
       // ⌘⇧N — notes

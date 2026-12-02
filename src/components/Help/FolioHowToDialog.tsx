@@ -44,7 +44,7 @@ const TABS: Array<{ icon: LucideIcon; label: string; blurb: string }> = [
     icon: BookOpen,
     label: "Manuscript",
     blurb:
-      "The prose itself. Chapters, scenes, spellcheck on right-click, thesaurus via ⌘⇧T, and find & replace via Search → Manuscript (⌘F). Center a POV name from the formatting toolbar (⌘/) — don’t use the chapter heading for that. Right-click → Split chapter here (or ⌘⇧↵) breaks a long import in two at that line, and Merge with chapter above folds one back.",
+      "The prose itself. Chapters, scenes, spellcheck on right-click, thesaurus via ⌘⇧T, and find & replace via Search → Manuscript (⌘F). The format bar stays at the top of the writing page. Center a POV name from there. For a place or date under the title, use Chapter subtitle (smaller italic). Drop cap puts a large first letter on the current paragraph. Don’t use the chapter heading for those lines. Right-click → Split chapter here (or ⌘⇧↵) breaks a long import in two at that line, and Merge with chapter above folds one back.",
   },
   {
     icon: LayoutGrid,
@@ -133,7 +133,7 @@ const TOOLBAR_ICONS: Array<{ icon: LucideIcon; label: string; blurb: string }> =
     {
       icon: Cat,
       label: "Developmental",
-      blurb: "Clarence flags craft issues — never rewrites prose.",
+      blurb: "Clarence flags craft issues and offers optional insertable rewrites.",
     },
     {
       icon: Users,
@@ -160,7 +160,6 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: "⌘ E", action: "Compile & export" },
   { keys: "⌘ ⇧ E", action: "Book preview" },
   { keys: "⌘ ,", action: "Settings" },
-  { keys: "⌘ /", action: "Formatting toolbar" },
   { keys: "⌘ ⇧ T", action: "Thesaurus (synonyms for word)" },
   { keys: "⌘ ⇧ N", action: "Chapter notes" },
   { keys: "⌘ ⇧ M", action: "Scene details" },
@@ -311,8 +310,11 @@ export function FolioHowToDialog({
                 <span className="text-[var(--ink)]">Developmental</span> (cat
                 icon on the manuscript toolbar) — five craft runs: copy
                 (mechanics, tense, POV), style (craft of the line), story,
-                action, and book-wide continuity. Suggestions stay in the
-                panel; your sentences stay yours.
+                action, and book-wide continuity.                 Clarence offers optional
+                rewrites; tap Insert to replace the flagged passage, or pin
+                a try-next to notes. Set POV and tense so rewrites stay in
+                your person. Focus a scene to run Copy / Style on that scene
+                alone. Click a yellow highlight to open its note.
               </p>
               <p>
                 <span className="text-[var(--ink)]">Style compare</span> —
@@ -343,8 +345,8 @@ export function FolioHowToDialog({
             <p className="font-[family-name:var(--font-ui)] text-sm leading-relaxed text-[var(--ink-muted)]">
               You never have to use Clarence, critique, or betas. Folio works as
               a plain writing studio — type, outline, build the bible by hand.
-              AI never touches the manuscript unless you ask it to help, and
-              even then it does not rewrite your prose.
+              AI never touches the manuscript unless you ask it to help — and
+              developmental Insert only replaces a passage when you tap it.
             </p>
           </Section>
 

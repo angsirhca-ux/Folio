@@ -2,7 +2,7 @@ import { jsPDF } from "jspdf";
 import type { Book } from "@/lib/types";
 import {
   compileOptionsForBook,
-  compileWordCount,
+  estimatePrintPageCount,
   type CompileOptions,
   type PrintTrimSize,
 } from "./compile";
@@ -10,9 +10,9 @@ import { bookFilename, downloadBlob } from "./manuscript";
 import {
   coverWrapGeometry,
   drawCropMarks,
-  estimatePrintPageCount,
   type PrintPaper,
 } from "./printSpec";
+import { PDF_FONT, registerFolioPdfFont } from "./pdfFont";
 
 const PAPER = { r: 247, g: 243, b: 234 };
 const INK = { r: 45, g: 42, b: 38 };
@@ -55,20 +55,22 @@ export async function buildCoverWrapPdf(
   wrap: CoverWrapOptions = {
     trimSize: compile.trimSize,
     bleed: true,
-    cropMarks: true,
+    cropMarks: false,
   },
 ): Promise<Blob> {
   const title = book.title.trim() || "Untitled Manuscript";
   const author = book.author.trim() || "";
   const publish = book.publish ?? {};
   const paper: PrintPaper = wrap.paper ?? publish.paper ?? "white";
-  const words = compileWordCount(book, compile);
   const pageCount =
     wrap.pageCount ??
     publish.pageCount ??
-    estimatePrintPageCount(words, wrap.trimSize);
+    estimatePrintPageCount(book, {
+      ...compile,
+      trimSize: wrap.trimSize ?? compile.trimSize,
+    });
   const withBleed = wrap.bleed !== false;
-  const withCrop = wrap.cropMarks !== false;
+  const withCrop = Boolean(wrap.cropMarks);
 
   const geo = coverWrapGeometry(
     wrap.trimSize,
@@ -84,6 +86,7 @@ export async function buildCoverWrapPdf(
     compress: true,
     orientation: geo.mediaW >= geo.mediaH ? "landscape" : "portrait",
   });
+  await registerFolioPdfFont(doc);
 
   const ox = geo.originX;
   const oy = geo.originY;
@@ -120,12 +123,12 @@ export async function buildCoverWrapPdf(
     const backInnerW = geo.trimPanelW - backPad * 2;
 
     doc.setTextColor(INK.r, INK.g, INK.b);
-    doc.setFont("times", "bold");
+    doc.setFont(PDF_FONT, "bold");
     doc.setFontSize(14);
     doc.text(title, backInnerX, backInnerY + 14);
 
     if (author) {
-      doc.setFont("times", "italic");
+      doc.setFont(PDF_FONT, "italic");
       doc.setFontSize(11);
       doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
       doc.text(author, backInnerX, backInnerY + 32);
@@ -133,7 +136,7 @@ export async function buildCoverWrapPdf(
 
     const blurb = (publish.description || "").trim();
     if (blurb) {
-      doc.setFont("times", "normal");
+      doc.setFont(PDF_FONT, "normal");
       doc.setFontSize(10);
       doc.setTextColor(INK.r, INK.g, INK.b);
       const lines = wrapText(doc, blurb, backInnerW, 10);
@@ -149,7 +152,7 @@ export async function buildCoverWrapPdf(
 
     const isbn = (publish.isbn || "").trim();
     if (isbn) {
-      doc.setFont("times", "normal");
+      doc.setFont(PDF_FONT, "normal");
       doc.setFontSize(9);
       doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
       doc.text(
@@ -164,7 +167,7 @@ export async function buildCoverWrapPdf(
       const spineCx = ox + geo.spineX + geo.spine / 2;
       const spineMidY = oy + geo.frontY + geo.trimPanelH / 2;
       doc.setTextColor(INK.r, INK.g, INK.b);
-      doc.setFont("times", "bold");
+      doc.setFont(PDF_FONT, "bold");
       const spineSize = Math.min(11, Math.max(7, geo.spine * 0.55));
       doc.setFontSize(spineSize);
       doc.text(title, spineCx, spineMidY - 8, {
@@ -172,7 +175,7 @@ export async function buildCoverWrapPdf(
         angle: 90,
       });
       if (author) {
-        doc.setFont("times", "normal");
+        doc.setFont(PDF_FONT, "normal");
         doc.setFontSize(Math.max(6, spineSize - 1));
         doc.setTextColor(MUTED.r, MUTED.g, MUTED.b);
         doc.text(author, spineCx, spineMidY + 10, {
@@ -224,8 +227,8 @@ export async function buildCoverWrapPdf(
   );
   g.setLineDashPattern?.([], 0);
 
-  if (withCrop) {
-    // Crop marks at overall trim box (full wrap trim, not including bleed)
+  if (withCrop && geo.bleed > 0) {
+    // Marks stay inside the bleed — MediaBox stays calculator-exact.
     drawCropMarks(
       doc,
       ox + geo.bleed,
@@ -233,18 +236,7 @@ export async function buildCoverWrapPdf(
       geo.trimPanelW * 2 + geo.spine,
       geo.trimPanelH,
       geo.bleed,
-    );
-  }
-
-  // Tiny production note in slug
-  if (withCrop) {
-    doc.setFont("times", "normal");
-    doc.setFontSize(6);
-    doc.setTextColor(150, 145, 138);
-    doc.text(
-      `${wrap.trimSize} · ${pageCount} pp · ${paper} · spine ${geo.spine.toFixed(1)}pt`,
-      ox,
-      geo.mediaH - 6,
+      true,
     );
   }
 
@@ -263,7 +255,7 @@ function drawFrontFallback(
   doc.setFillColor(45, 42, 38);
   doc.rect(x, y, w, h, "F");
   doc.setTextColor(247, 243, 234);
-  doc.setFont("times", "bold");
+  doc.setFont(PDF_FONT, "bold");
   doc.setFontSize(22);
   const lines = wrapText(doc, title, w * 0.75, 22);
   let ty = y + h * 0.4;
@@ -273,7 +265,7 @@ function drawFrontFallback(
     ty += 28;
   }
   if (author) {
-    doc.setFont("times", "italic");
+    doc.setFont(PDF_FONT, "italic");
     doc.setFontSize(12);
     const aw = doc.getTextWidth(author);
     doc.text(author, x + (w - aw) / 2, ty + 24);

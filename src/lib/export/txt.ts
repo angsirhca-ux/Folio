@@ -3,6 +3,7 @@ import {
   applySceneBreakStyle,
   chaptersForCompile,
   compileOptionsForBook,
+  backMatterSections,
   frontMatterSections,
   type CompileOptions,
 } from "./compile";
@@ -96,6 +97,17 @@ export function buildTxt(
     }
     parts.push(chapterToPlain(chapter, options));
   });
+
+  for (const section of backMatterSections(book, options)) {
+    parts.push("");
+    parts.push("");
+    parts.push("—".repeat(24));
+    parts.push("");
+    parts.push(section.title.toUpperCase());
+    parts.push("");
+    parts.push(...section.paragraphs);
+    parts.push("");
+  }
 
   parts.push("");
   parts.push("");

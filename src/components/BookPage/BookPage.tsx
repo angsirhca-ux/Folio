@@ -28,6 +28,7 @@ interface BookPageProps {
   /** Style Compare panel open — highlight compare flags instead. */
   showCompareHighlights?: boolean;
   activeCompareFlagId?: string | null;
+  onReviewFlagActivate?: (flagId: string) => void;
   onMentionActivate?: (hit: MentionActivate) => void;
 }
 
@@ -38,6 +39,7 @@ export function BookPage({
   reviewPassKind = null,
   showCompareHighlights = false,
   activeCompareFlagId = null,
+  onReviewFlagActivate,
   onMentionActivate,
 }: BookPageProps) {
   const {
@@ -177,12 +179,14 @@ export function BookPage({
         key={activeChapter.id}
         documentId={activeChapter.id}
         content={activeChapter.content}
+        chapterTitle={activeChapter.title}
         onChange={onChapterChange}
         focusMode={settings.focusMode}
         onEditorReady={onEditorReady}
         sceneFocus={editorSceneFocus}
         reviewHighlights={reviewHighlights}
         activeReviewFlagId={activeHighlightId}
+        onReviewFlagActivate={onReviewFlagActivate}
         mentionTerms={mentionTerms}
         onMentionActivate={onMentionActivate}
       />

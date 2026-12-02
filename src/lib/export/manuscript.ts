@@ -13,6 +13,8 @@ export type ManuscriptInlineRun = {
 /** Paragraph / heading alignment from the manuscript (POV names, etc.). */
 export type ManuscriptAlign = "left" | "center" | "right";
 
+export type ManuscriptParagraphStyle = "subtitle" | "dropcap";
+
 export interface ManuscriptBlock {
   type: "heading" | "paragraph" | "scene-break" | "blockquote";
   level?: 1 | 2 | 3;
@@ -20,6 +22,8 @@ export interface ManuscriptBlock {
   text: string;
   runs?: ManuscriptInlineRun[];
   align?: ManuscriptAlign;
+  /** Chapter subtitle, or an explicit drop-cap paragraph. */
+  style?: ManuscriptParagraphStyle;
 }
 
 function parseAlignFromAttrs(attrs: string): ManuscriptAlign | undefined {
@@ -33,6 +37,41 @@ function parseAlignFromAttrs(attrs: string): ManuscriptAlign | undefined {
 function alignAttr(align?: ManuscriptAlign): string {
   if (!align || align === "left") return "";
   return ` data-text-align="${align}" style="text-align: ${align}"`;
+}
+
+function parseParagraphStyle(attrs: string): ManuscriptParagraphStyle | undefined {
+  if (
+    /data-folio-style\s*=\s*["']subtitle["']/i.test(attrs) ||
+    /class\s*=\s*["'][^"']*\bchapter-subtitle\b/i.test(attrs)
+  ) {
+    return "subtitle";
+  }
+  if (
+    /data-folio-style\s*=\s*["']dropcap["']/i.test(attrs) ||
+    /class\s*=\s*["'][^"']*\bdrop-cap\b/i.test(attrs)
+  ) {
+    return "dropcap";
+  }
+  return undefined;
+}
+
+function paragraphAttr(
+  align?: ManuscriptAlign,
+  style?: ManuscriptParagraphStyle,
+): string {
+  const parts: string[] = [];
+  if (style === "subtitle") {
+    parts.push(`class="chapter-subtitle" data-folio-style="subtitle"`);
+  } else if (style === "dropcap") {
+    parts.push(`class="drop-cap" data-folio-style="dropcap"`);
+  }
+  if (align && align !== "left") {
+    parts.push(`data-text-align="${align}"`);
+    parts.push(`style="text-align: ${align}"`);
+  } else if (style === "subtitle") {
+    parts.push(`data-text-align="center" style="text-align: center"`);
+  }
+  return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
 /** Strip tags and decode common entities for plain text. */
@@ -102,7 +141,14 @@ function mergeAdjacentRuns(runs: ManuscriptInlineRun[]): ManuscriptInlineRun[] {
 
 /** Parse inline strong/em from Tiptap HTML into styled runs. */
 export function parseInlineRuns(html: string): ManuscriptInlineRun[] {
-  const normalized = html.replace(/<br\s*\/?>/gi, " ");
+  // Preserve paragraph / break boundaries so nested <p> in blockquotes
+  // don't smash into "URGENTDear Claire".
+  const normalized = html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<p(\s[^>]*)?>/gi, "")
+    .replace(/<\/div>/gi, "\n")
+    .replace(/<div(\s[^>]*)?>/gi, "");
   const tokens = normalized.split(/(<\/?(?:strong|b|em|i)>)/gi);
   const runs: ManuscriptInlineRun[] = [];
   let bold = false;
@@ -192,11 +238,13 @@ function blockFromInner(
     return { type: "scene-break", text: "* * *" };
   }
 
+  const style = parseParagraphStyle(classAttr);
   return {
     type: "paragraph",
     text,
     runs: runs.length ? runs : undefined,
-    align,
+    align: style === "subtitle" ? align ?? "center" : align,
+    style,
   };
 }
 
@@ -268,22 +316,35 @@ export function bookFilename(book: Book, ext: string): string {
 
 export function frontMatterSectionToXhtml(section: {
   id: string;
+  title?: string;
   paragraphs: string[];
   attribution?: string;
-  variant?: "copyright";
+  variant?: "copyright" | "back";
 }): string {
   const className =
     section.variant === "copyright"
       ? "front-matter copyright"
-      : "front-matter";
+      : section.variant === "back"
+        ? "back-matter"
+        : "front-matter";
+  const heading =
+    section.variant === "back" && section.title
+      ? `<h1>${escapeXml(section.title)}</h1>\n`
+      : "";
   const paras = section.paragraphs
     .map((p) => `<p>${escapeXml(p)}</p>`)
     .join("\n");
   const attr = section.attribution
     ? `<p class="attribution">${escapeXml(section.attribution)}</p>`
     : "";
-  return `<section class="${className}" epub:type="${section.id}">
-${paras}
+  const epubType =
+    section.id === "about-the-author"
+      ? "contributors"
+      : section.variant === "back"
+        ? "backmatter"
+        : section.id;
+  return `<section class="${className}" epub:type="${epubType}">
+${heading}${paras}
 ${attr}
 </section>`;
 }
@@ -330,7 +391,7 @@ export function chapterToXhtmlBody(
       );
     } else {
       parts.push(
-        `<p${alignAttr(block.align)}>${blockToXhtmlInner(block)}</p>`,
+        `<p${paragraphAttr(block.align, block.style)}>${blockToXhtmlInner(block)}</p>`,
       );
     }
   }

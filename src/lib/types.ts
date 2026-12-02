@@ -651,12 +651,16 @@ export interface Book {
   updatedAt: number;
 }
 
-/** Structured front matter — content lives here; include flags live in compile settings. */
+/** Structured front / end matter — content lives here; include flags live in compile settings. */
 export interface BookFrontMatter {
   dedication?: string;
   copyright?: string;
   epigraph?: string;
   epigraphAttribution?: string;
+  /** Closing note after the last chapter. */
+  toTheReader?: string;
+  /** Author bio page at the end of the book. */
+  aboutTheAuthor?: string;
 }
 
 /**
@@ -694,6 +698,8 @@ export interface BookCompileSettings {
   includeDedication?: boolean;
   includeCopyright?: boolean;
   includeEpigraph?: boolean;
+  includeToTheReader?: boolean;
+  includeAboutTheAuthor?: boolean;
   /** Print PDF trim — ignored by EPUB/DOCX/TXT. */
   trimSize?: "5x8" | "5.5x8.5" | "6x9";
   /** Running header (author / title) on PDF body pages. */
@@ -702,6 +708,10 @@ export interface BookCompileSettings {
   bleed?: boolean;
   /** Crop / trim marks outside the bleed (PDF interior + cover wrap). */
   cropMarks?: boolean;
+  /** Black-ink accents (drop caps, ornaments) — cream or white KDP paper. */
+  blackAndWhite?: boolean;
+  /** Small star clusters in the corners of PDF body pages. */
+  cornerOrnaments?: boolean;
 }
 
 /** Corkboard geography for the book — presentation layer over Locations. */
@@ -860,7 +870,10 @@ export interface DevelopmentalFlag {
   excerpt: string;
   /** What to notice — diagnostic framing. */
   note: string;
-  /** Panel-only rewrite suggestion(s) in the author's voice. Never inserted into the manuscript. */
+  /**
+   * Optional rewrite(s) in the author's voice. Shown in the panel; the author
+   * can insert one to replace the excerpt — Clarence never writes unprompted.
+   */
   suggestions: string[];
   /** Author reaction — kept on the card until closed. */
   verdict?: "liked" | "disliked" | null;
@@ -878,6 +891,10 @@ export interface DevelopmentalPass {
   chapterId: string;
   chapterTitle: string;
   createdAt: number;
+  /** When set, this pass covered one scene only (copy/style line work). */
+  sceneIndex?: number;
+  /** Display title for a scene-scoped pass. */
+  sceneTitle?: string;
   /** High-level editorial skim of the pass. */
   summary: string;
   flags: DevelopmentalFlag[];
@@ -891,9 +908,20 @@ export interface DevelopmentalMemoryNote {
   text: string;
 }
 
+/** Author lock for Clarence rewrites — preferred over auto-detect. */
+export type NarrativePersonLock = "auto" | "first" | "second" | "third";
+export type NarrativeTenseLock = "auto" | "past" | "present";
+
+export interface DevelopmentalVoiceLock {
+  person: NarrativePersonLock;
+  tense: NarrativeTenseLock;
+}
+
 export interface DevelopmentalEditorState {
   memory: DevelopmentalMemoryNote[];
   passes: DevelopmentalPass[];
+  /** Locked POV / tense so rewrites don’t drift (e.g. first → third). */
+  voice?: DevelopmentalVoiceLock;
 }
 
 /** Emotional beat from an AI beta reader — never rewritten prose. */
@@ -1294,17 +1322,17 @@ export const DEVELOPMENTAL_PASS_META: Record<
   copy: {
     label: "Copy",
     blurb:
-      "Mechanical polish — filters, weak verbs, adverbs, tense slips, and POV hops. Flags only.",
+      "Mechanical polish — filters, weak verbs, adverbs, tense slips, and POV hops. Flags with optional insertable rewrites.",
   },
   style: {
     label: "Style",
     blurb:
-      "Craft of the line — flow, diction, dialogue polish, and noticeable repetition. Flags only.",
+      "Craft of the line — flow, diction, dialogue polish, and noticeable repetition. Flags with optional insertable rewrites.",
   },
   story: {
     label: "Story & Structure",
     blurb:
-      "Telling vs showing, pacing, plot holes, and character voice — flags only.",
+      "Telling vs showing, pacing, plot holes, and character voice — flags with optional insertable rewrites.",
   },
   action: {
     label: "Action",

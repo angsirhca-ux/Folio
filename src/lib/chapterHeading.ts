@@ -51,7 +51,7 @@ export function demoteLeadingChapterHeading(html: string): string {
   if (!match) return html;
   const rest = html.slice(match.index + match[0].length);
   const text = stripInline(match[2]);
-  if (!text || /^chapter\s+\d+$/i.test(text)) return rest;
+  if (!text || GENERATED_CHAPTER_RE.test(text)) return rest;
   return `<p>${match[2]}</p>${rest}`;
 }
 
@@ -60,6 +60,23 @@ export function prependChapterHeading(html: string, title: string): string {
   const safe = escapeHtml(title);
   if (!html.trim()) return `<h1>${safe}</h1><p></p>`;
   return `<h1>${safe}</h1>${html}`;
+}
+
+/** True when the HTML already has an H1 element (even if empty). */
+export function hasChapterHeadingElement(html: string): boolean {
+  return /<h1(\s[^>]*)?>[\s\S]*?<\/h1>/i.test(html);
+}
+
+/**
+ * If the manuscript lost its leading H1, put the sidebar title back at the top.
+ * Empty `<h1></h1>` counts as present so the author can clear and retype.
+ */
+export function ensureLeadingChapterHeading(
+  html: string,
+  title: string,
+): string {
+  if (hasChapterHeadingElement(html)) return html;
+  return prependChapterHeading(html, title.trim() || "Untitled");
 }
 
 function stripInline(html: string): string {
@@ -104,12 +121,78 @@ function escapeHtml(text: string): string {
 
 /** “Chapter 3”, “Chapter One”, “Chapter III — Dawn”, etc. */
 const CHAPTER_NUMBER_TOKEN =
-  "\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|xx|xix|xviii|xvii|xvi|xv|xiv|xiii|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i";
+  "\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|thirty(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|forty(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|fifty(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|sixty(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|seventy(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|eighty(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|ninety(?:-?(?:one|two|three|four|five|six|seven|eight|nine))?|hundred|xx|xix|xviii|xvii|xvi|xv|xiv|xiii|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i";
 
 const NUMBERED_CHAPTER_RE = new RegExp(
   `^chapter\\s+(${CHAPTER_NUMBER_TOKEN})\\b(.*)$`,
   "i",
 );
+
+/** Folio-generated bare titles: “Chapter 3” or “Chapter Three”. */
+const GENERATED_CHAPTER_RE = new RegExp(
+  `^chapter\\s+(${CHAPTER_NUMBER_TOKEN})$`,
+  "i",
+);
+
+const ONES = [
+  "",
+  "One",
+  "Two",
+  "Three",
+  "Four",
+  "Five",
+  "Six",
+  "Seven",
+  "Eight",
+  "Nine",
+  "Ten",
+  "Eleven",
+  "Twelve",
+  "Thirteen",
+  "Fourteen",
+  "Fifteen",
+  "Sixteen",
+  "Seventeen",
+  "Eighteen",
+  "Nineteen",
+] as const;
+
+const TENS = [
+  "",
+  "",
+  "Twenty",
+  "Thirty",
+  "Forty",
+  "Fifty",
+  "Sixty",
+  "Seventy",
+  "Eighty",
+  "Ninety",
+] as const;
+
+/** Title-case English word for a chapter index (1 → One). Falls back to digits past 999. */
+export function chapterNumberWord(n: number): string {
+  const num = Math.floor(n);
+  if (!Number.isFinite(num) || num < 1) return String(n);
+  if (num < 20) return ONES[num]!;
+  if (num < 100) {
+    const ten = TENS[Math.floor(num / 10)]!;
+    const one = ONES[num % 10]!;
+    return one ? `${ten}-${one}` : ten;
+  }
+  if (num < 1000) {
+    const hundred = ONES[Math.floor(num / 100)]!;
+    const rest = num % 100;
+    if (rest === 0) return `${hundred} Hundred`;
+    return `${hundred} Hundred ${chapterNumberWord(rest)}`;
+  }
+  return String(num);
+}
+
+/** Default sidebar / H1 title for chapter index n (1-based). */
+export function defaultChapterTitle(n: number): string {
+  return `Chapter ${chapterNumberWord(n)}`;
+}
 
 /**
  * If title looks like a numbered chapter, rewrite the number (keep any suffix).
@@ -128,7 +211,7 @@ export function applyChapterNumber(title: string, n: number): string | null {
         ? rawSuffix
         : ` ${rawSuffix.trim()}`
     : "";
-  return `Chapter ${n}${suffix}`;
+  return `${defaultChapterTitle(n)}${suffix}`;
 }
 
 /**

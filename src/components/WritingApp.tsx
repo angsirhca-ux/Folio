@@ -29,6 +29,7 @@ import { BackupDialog } from "@/components/Backup/BackupDialog";
 import { useManuscriptEditor } from "@/providers/ManuscriptEditorContext";
 import { ExportDialog } from "@/components/Export/ExportDialog";
 import { BookPreviewDialog } from "@/components/Export/BookPreviewDialog";
+import type { CompileOptions } from "@/lib/export/compile";
 import { FocusModeIndicator } from "@/components/FocusMode/FocusMode";
 import { ImportDialog } from "@/components/Import/ImportDialog";
 import { NotesPanel } from "@/components/Notes/NotesPanel";
@@ -46,6 +47,7 @@ import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { splitChapterAtCursor } from "@/lib/splitChapter";
 import { flushManuscriptPending } from "@/lib/manuscriptPendingFlush";
 import { useBook } from "@/providers/BookProvider";
+import { CLARENCE } from "@/lib/clarence";
 import { AppShell } from "@/components/Sidebar/AppShell";
 import { cn } from "@/lib/utils";
 import type { MentionActivate } from "@/components/Editor/MentionHint";
@@ -69,6 +71,8 @@ export function WritingApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewCompileOptions, setPreviewCompileOptions] =
+    useState<CompileOptions | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -93,7 +97,6 @@ export function WritingApp() {
   );
   const [reviewPassKind, setReviewPassKind] =
     useState<DevelopmentalPassKind>("style");
-  const [toolbarVisible, setToolbarVisible] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const { setEditor: setManuscriptEditor } = useManuscriptEditor();
 
@@ -230,7 +233,6 @@ export function WritingApp() {
       onToggleSidebar: toggleSidebar,
       onToggleFullscreen: toggleFullscreen,
       onOpenSettings: () => setSettingsOpen(true),
-      onToggleToolbar: () => setToolbarVisible((v) => !v),
       onToggleNotes: () => {
         setEditorOpen(false);
         setBetaOpen(false);
@@ -506,7 +508,7 @@ export function WritingApp() {
             setEditorOpen(true);
           }}
           className={hasEditorFlags || editorOpen ? "text-[var(--accent)]" : ""}
-          title="Developmental editor — Clarence flags only, never rewrites"
+          title={CLARENCE.editorTitle}
         >
           <Cat className="h-4 w-4" strokeWidth={1.5} />
         </Button>
@@ -622,38 +624,35 @@ export function WritingApp() {
         <BookPage
           onEditorReady={onEditorReady}
           activeReviewFlagId={activeReviewFlagId}
-          showReviewHighlights={editorOpen}
+          showReviewHighlights={editorOpen || hasEditorFlags}
           reviewPassKind={reviewPassKind}
           showCompareHighlights={compareOpen}
           activeCompareFlagId={activeCompareFlagId}
+          onReviewFlagActivate={(flagId) => {
+            if (compareOpen) {
+              setActiveCompareFlagId(flagId);
+              return;
+            }
+            setNotesOpen(false);
+            setGoalsOpen(false);
+            setBetaOpen(false);
+            setCritiqueOpen(false);
+            setCompareOpen(false);
+            setInspectorOpen(false);
+            setResearchOpen(false);
+            setEncyclopediaOpen(false);
+            setEditorOpen(true);
+            setActiveReviewFlagId(flagId);
+          }}
           onMentionActivate={onMentionActivate}
         />
       </main>
 
       <Toolbar
         editor={editor}
-        visible={toolbarVisible && !settings.fullscreen}
+        visible={!settings.fullscreen}
+        chapterTitle={activeChapter.title}
       />
-
-      {!toolbarVisible && !settings.fullscreen ? (
-        <button
-          type="button"
-          onClick={() => setToolbarVisible(true)}
-          className="folio-chrome fixed bottom-8 left-1/2 z-30 -translate-x-1/2 font-[family-name:var(--font-ui)] text-[0.65rem] uppercase tracking-[0.2em] text-[var(--ink-faint)] opacity-0 transition-opacity duration-500 hover:opacity-100 focus:opacity-100"
-        >
-          Format · ⌘/
-        </button>
-      ) : null}
-
-      {toolbarVisible && !settings.fullscreen ? (
-        <button
-          type="button"
-          onClick={() => setToolbarVisible(false)}
-          className="folio-chrome fixed bottom-[4.75rem] left-1/2 z-40 -translate-x-1/2 font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.18em] text-[var(--ink-faint)] transition-opacity hover:text-[var(--ink-muted)]"
-        >
-          Hide
-        </button>
-      ) : null}
 
       <WordCounter onOpenGoals={() => {
         setNotesOpen(false);
@@ -722,16 +721,22 @@ export function WritingApp() {
       <ExportDialog
         open={exportOpen}
         onOpenChange={setExportOpen}
-        onPreview={() => {
+        onPreview={(options) => {
+          setPreviewCompileOptions(options);
           setExportOpen(false);
           setPreviewOpen(true);
         }}
       />
       <BookPreviewDialog
         open={previewOpen}
-        onClose={() => setPreviewOpen(false)}
+        onClose={() => {
+          setPreviewOpen(false);
+          setPreviewCompileOptions(null);
+        }}
+        compileOptions={previewCompileOptions}
         onOpenExport={() => {
           setPreviewOpen(false);
+          setPreviewCompileOptions(null);
           setExportOpen(true);
         }}
       />

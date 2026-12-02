@@ -13,6 +13,7 @@ import {
   applySceneBreakStyle,
   chaptersForCompile,
   compileOptionsForBook,
+  backMatterSections,
   frontMatterSections,
   partDividerForChapter,
   type CompileOptions,
@@ -27,7 +28,11 @@ import {
   type ManuscriptInlineRun,
 } from "./manuscript";
 
-import { typographyForPreset } from "@/lib/format/tokens";
+import {
+  typographyForExport,
+  typographyForPreset,
+} from "@/lib/format/tokens";
+import { TRIM_INCHES } from "./compile";
 
 function runsToTextRuns(
   runs: ManuscriptInlineRun[] | undefined,
@@ -65,14 +70,31 @@ function frontMatterParagraphs(
 
   for (let i = 0; i < sections.length; i++) {
     const section = sections[i]!;
-    if (i > 0) {
+    if (i > 0 || section.variant === "back") {
       paras.push(new Paragraph({ children: [new PageBreak()] }));
+    }
+    if (section.variant === "back") {
+      paras.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_1,
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 480, after: 360, line },
+          children: [
+            new TextRun({
+              text: section.title,
+              font,
+              size: submission ? 24 : 32,
+              color: "2D2A26",
+            }),
+          ],
+        }),
+      );
     }
     for (const paragraph of section.paragraphs) {
       paras.push(
         new Paragraph({
           alignment:
-            section.variant === "copyright"
+            section.variant === "copyright" || section.variant === "back"
               ? AlignmentType.LEFT
               : AlignmentType.CENTER,
           spacing: { after: 160, line },
@@ -104,8 +126,12 @@ function frontMatterParagraphs(
   return paras;
 }
 
-function titlePageReading(title: string, author: string): Paragraph[] {
-  const t = typographyForPreset("reading");
+function titlePageReading(
+  title: string,
+  author: string,
+  blackAndWhite = false,
+): Paragraph[] {
+  const t = typographyForExport("reading", blackAndWhite);
   const paras: Paragraph[] = [
     new Paragraph({ children: [] }),
     new Paragraph({ children: [] }),
@@ -236,7 +262,7 @@ function blocksToParagraphs(
   suppressTitle?: boolean,
 ): Paragraph[] {
   const submission = options.preset === "submission";
-  const t = typographyForPreset(options.preset);
+  const t = typographyForExport(options.preset, options.blackAndWhite);
   const font = t.bodyFontDocx;
   const ink = t.ink.replace("#", "").toUpperCase();
   const muted = t.muted.replace("#", "").toUpperCase();
@@ -330,6 +356,19 @@ function blocksToParagraphs(
           }),
         }),
       );
+    } else if (block.style === "subtitle") {
+      paras.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 80, after: 200, line },
+          children: runsToTextRuns(block.runs, blockPlainText(block), {
+            font,
+            size: submission ? 22 : 20,
+            color: submission ? ink : muted,
+            italics: true,
+          }),
+        }),
+      );
     } else {
       const centered = block.align === "center";
       const right = block.align === "right";
@@ -410,7 +449,7 @@ export async function buildDocx(
   const author = book.author.trim();
   const chapters = chaptersForCompile(book, options);
   const submission = options.preset === "submission";
-  const t = typographyForPreset(options.preset);
+  const t = typographyForExport(options.preset, options.blackAndWhite);
   const ink = t.ink.replace("#", "").toUpperCase();
 
   const children: Paragraph[] = [];
@@ -419,7 +458,7 @@ export async function buildDocx(
     children.push(
       ...(submission
         ? titlePageSubmission(title, author)
-        : titlePageReading(title, author)),
+        : titlePageReading(title, author, options.blackAndWhite)),
     );
     children.push(
       new Paragraph({
@@ -444,6 +483,11 @@ export async function buildDocx(
       ),
     );
   });
+
+  const bm = backMatterSections(book, options);
+  if (bm.length) {
+    children.push(...frontMatterParagraphs(bm, options));
+  }
 
   const doc = new Document({
     creator: author || "Folio",
@@ -473,8 +517,12 @@ export async function buildDocx(
                   height: convertInchesToTwip(11),
                 }
               : {
-                  width: convertInchesToTwip(6),
-                  height: convertInchesToTwip(9),
+                  width: convertInchesToTwip(
+                    TRIM_INCHES[options.trimSize].width,
+                  ),
+                  height: convertInchesToTwip(
+                    TRIM_INCHES[options.trimSize].height,
+                  ),
                 },
             margin: {
               top: convertInchesToTwip(1),

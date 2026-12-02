@@ -11,6 +11,7 @@ import Typography from "@tiptap/extension-typography";
 import CharacterCount from "@tiptap/extension-character-count";
 import { SceneBreak } from "@/components/Editor/SceneBreak";
 import { TextAlign } from "@/components/Editor/TextAlign";
+import { ParagraphStyle } from "@/components/Editor/ParagraphStyle";
 import { FocusModeDecorations } from "@/components/Editor/FocusModeDecorations";
 import { ReviewHighlight } from "@/components/Editor/ReviewHighlight";
 import type { ReviewHighlightItem } from "@/components/Editor/ReviewHighlight";
@@ -24,6 +25,7 @@ import type { MentionTerm } from "@/lib/mentionHints";
 import { focusEditorScene } from "@/lib/focusEditorScene";
 import { scrollEditorPosIntoView } from "@/lib/editorNavigate";
 import { extractChapterHeading } from "@/lib/chapterHeading";
+import { ChapterHeadingGuard } from "@/components/Editor/ChapterHeadingGuard";
 import { registerManuscriptPendingFlush } from "@/lib/manuscriptPendingFlush";
 import {
   clearResumePoint,
@@ -84,6 +86,13 @@ interface ManuscriptEditorProps {
   /** Active chapter or dump page — so Save can flush pending prose. */
   documentId: string;
   onChange: (html: string) => void;
+  /**
+   * Sidebar chapter title — used to restore a deleted leading H1.
+   * Omit for dump pages (no chapter heading).
+   */
+  chapterTitle?: string;
+  /** When false, skip chapter-title guard (dump / scratch pads). Default true when chapterTitle is set. */
+  protectChapterHeading?: boolean;
   focusMode?: boolean;
   editable?: boolean;
   className?: string;
@@ -93,6 +102,8 @@ interface ManuscriptEditorProps {
   /** Developmental-editor excerpts to gently highlight. */
   reviewHighlights?: ReviewHighlightItem[];
   activeReviewFlagId?: string | null;
+  /** Click a yellow highlight to open that Clarence note. */
+  onReviewFlagActivate?: (flagId: string) => void;
   /** Bible titles to soft-underline in prose. */
   mentionTerms?: MentionTerm[];
   onMentionActivate?: (hit: MentionActivate) => void;
@@ -102,6 +113,8 @@ export function ManuscriptEditor({
   content,
   documentId,
   onChange,
+  chapterTitle,
+  protectChapterHeading,
   focusMode = false,
   editable = true,
   className,
@@ -109,15 +122,24 @@ export function ManuscriptEditor({
   sceneFocus,
   reviewHighlights = [],
   activeReviewFlagId = null,
+  onReviewFlagActivate,
   mentionTerms = [],
   onMentionActivate,
 }: ManuscriptEditorProps) {
+  const guardHeading =
+    protectChapterHeading ?? chapterTitle != null;
+  const chapterTitleRef = useRef(chapterTitle ?? "");
+  chapterTitleRef.current = chapterTitle ?? "";
+  const guardHeadingRef = useRef(guardHeading);
+  guardHeadingRef.current = guardHeading;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const chapterIdRef = useRef(documentId);
   chapterIdRef.current = documentId;
   const onMentionRef = useRef(onMentionActivate);
   onMentionRef.current = onMentionActivate;
+  const onReviewFlagActivateRef = useRef(onReviewFlagActivate);
+  onReviewFlagActivateRef.current = onReviewFlagActivate;
   const reviewHighlightsRef = useRef(reviewHighlights);
   reviewHighlightsRef.current = reviewHighlights;
   const appliedHighlightsRef = useRef<ReviewHighlightItem[] | null>(null);
@@ -190,6 +212,7 @@ export function ManuscriptEditor({
         orderedList: false,
         listItem: false,
       }),
+      ChapterHeadingGuard,
       Placeholder.configure({
         placeholder: "Begin writing…",
         emptyEditorClass: "is-empty",
@@ -198,10 +221,13 @@ export function ManuscriptEditor({
       TextAlign.configure({
         types: ["heading", "paragraph"],
       }),
+      ParagraphStyle,
       FocusModeDecorations,
       CharacterCount,
       SceneBreak,
-      ReviewHighlight,
+      ReviewHighlight.configure({
+        onFlagActivate: (id) => onReviewFlagActivateRef.current?.(id),
+      }),
       ResumeMarker,
       FindHighlight,
       MentionHint.configure({
@@ -223,6 +249,16 @@ export function ManuscriptEditor({
         },
         blur: () => {
           focusedRef.current = false;
+          const ed = editorRef.current;
+          if (
+            ed &&
+            !ed.isDestroyed &&
+            guardHeadingRef.current
+          ) {
+            ed.commands.ensureChapterHeading(
+              chapterTitleRef.current || "Untitled",
+            );
+          }
           flushToParent();
           return false;
         },
@@ -275,6 +311,16 @@ export function ManuscriptEditor({
       onEditorReady?.(null);
     };
   }, [editor, onEditorReady]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const guard = editor.storage.chapterHeadingGuard as {
+      enabled: boolean;
+      title: string;
+    };
+    guard.enabled = guardHeading;
+    guard.title = chapterTitle ?? "";
+  }, [editor, guardHeading, chapterTitle]);
 
   // Flush pending prose to the document this instance was editing.
   // Capture onChange at effect setup time so a chapter switch can't

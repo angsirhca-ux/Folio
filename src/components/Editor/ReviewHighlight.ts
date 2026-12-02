@@ -9,6 +9,11 @@ export type ReviewHighlightItem = {
   category?: string;
 };
 
+export type ReviewHighlightOptions = {
+  /** Click a manuscript highlight to open that Clarence note. */
+  onFlagActivate?: (flagId: string) => void;
+};
+
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     reviewHighlight: {
@@ -50,8 +55,14 @@ function buildDecorations(
 
 const reviewHighlightKey = new PluginKey("reviewHighlight");
 
-export const ReviewHighlight = Extension.create({
+export const ReviewHighlight = Extension.create<ReviewHighlightOptions>({
   name: "reviewHighlight",
+
+  addOptions() {
+    return {
+      onFlagActivate: undefined,
+    };
+  },
 
   addStorage() {
     return {
@@ -120,6 +131,17 @@ export const ReviewHighlight = Extension.create({
         props: {
           decorations(state) {
             return this.getState(state);
+          },
+          handleClick(_view, _pos, event) {
+            const target = event.target as HTMLElement | null;
+            const el = target?.closest?.("[data-review-flag]") as
+              | HTMLElement
+              | null
+              | undefined;
+            const id = el?.getAttribute?.("data-review-flag")?.trim();
+            if (!id) return false;
+            extension.options.onFlagActivate?.(id);
+            return true;
           },
         },
       }),

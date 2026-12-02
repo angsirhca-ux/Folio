@@ -52,9 +52,25 @@ export function typographyForPreset(preset: CompilePreset): FormatTypography {
   return FORMAT_TYPOGRAPHY[preset];
 }
 
-/** Generate EPUB stylesheet from shared tokens. */
-export function epubStylesheet(preset: CompilePreset): string {
+/**
+ * Accent → ink for black-ink POD interiors (cream or white stock).
+ * Keeps the warm ink token — not pure #000 — so cream paper still reads soft.
+ */
+export function typographyForExport(
+  preset: CompilePreset,
+  blackAndWhite = false,
+): FormatTypography {
   const t = typographyForPreset(preset);
+  if (!blackAndWhite) return t;
+  return { ...t, accent: t.ink, muted: t.ink };
+}
+
+/** Generate EPUB stylesheet from shared tokens. */
+export function epubStylesheet(
+  preset: CompilePreset,
+  blackAndWhite = false,
+): string {
+  const t = typographyForExport(preset, blackAndWhite);
   const justify = preset === "reading" ? "justify" : "left";
 
   return `/* Folio — novel stylesheet for EPUB */
@@ -105,15 +121,39 @@ h1 + p, h2 + p, h3 + p, .scene-break + p, blockquote + p, .front-matter + p {
   text-indent: 0;
 }
 
+p.chapter-subtitle,
+p[data-folio-style="subtitle"] {
+  font-family: ${t.headingFontFamily};
+  font-size: 0.95em;
+  font-style: italic;
+  text-align: center !important;
+  text-align-last: center !important;
+  text-indent: 0 !important;
+  color: ${t.muted};
+  margin: 0 0 1.6em !important;
+}
+
+p.drop-cap,
+p[data-folio-style="dropcap"] {
+  text-indent: 0 !important;
+}
+
 ${
   preset === "reading"
-    ? `/* Drop cap — first letter after the chapter title (matches the manuscript) */
-h1 + p:not([data-text-align="center"]):not([data-text-align="right"]):not(.scene-break)::first-letter {
+    ? `/* Drop cap — manual mark, or first body paragraph after the chapter title */
+p.drop-cap::first-letter,
+p[data-folio-style="dropcap"]::first-letter,
+h1 + p:not([data-text-align="center"]):not([data-text-align="right"]):not(.scene-break):not(.chapter-subtitle):not([data-folio-style="subtitle"])::first-letter,
+h1 + p.chapter-subtitle + p:not([data-text-align="center"]):not(.chapter-subtitle)::first-letter,
+h1 + p[data-folio-style="subtitle"] + p:not([data-text-align="center"]):not([data-folio-style="subtitle"])::first-letter,
+h1 + p[data-text-align="center"] + p:not([data-text-align="center"]):not(.chapter-subtitle)::first-letter {
   font-family: ${t.headingFontFamily};
   float: left;
-  font-size: 3.4em;
-  line-height: 0.8;
-  padding: 0.06em 0.1em 0 0;
+  /* Tall enough to cover ~2 body lines so the second line stays beside the cap. */
+  font-size: 4.6em;
+  line-height: 0.72;
+  margin: 0 0.12em 0 0;
+  padding: 0.02em 0.02em 0 0;
   color: ${t.accent};
   font-weight: normal;
 }
@@ -232,6 +272,22 @@ p[style*="text-align: right"] {
   font-size: 0.85em;
 }
 
+.back-matter {
+  text-align: left;
+  margin: 12% 0.5em 0;
+}
+
+.back-matter h1 {
+  margin-top: 0;
+  margin-bottom: 1.75em;
+}
+
+.back-matter p {
+  text-align: left;
+  text-indent: 0;
+  margin: 0 0 1em;
+}
+
 .nav-toc ol {
   list-style: none;
   padding: 0;
@@ -254,38 +310,128 @@ p[style*="text-align: right"] {
 `;
 }
 
-/** In-app book preview — scopes EPUB rules under `.book-preview-root`. */
-export function previewStylesheet(preset: CompilePreset): string {
-  const base = epubStylesheet(preset)
-    .replace(/\bbody\b/g, ".book-preview-root")
+/** In-app book preview — scopes EPUB rules under discrete page sheets. */
+export function previewStylesheet(
+  preset: CompilePreset,
+  blackAndWhite = false,
+  /** KDP interior stock — preview only; print PDFs stay unfilled. */
+  paper: "white" | "cream" = "white",
+): string {
+  const t = typographyForExport(preset, blackAndWhite);
+  const pageBg = paper === "cream" ? "#f3ebd9" : "#fffdf8";
+  const base = epubStylesheet(preset, blackAndWhite)
+    .replace(/\bbody\b/g, ".book-preview-page")
     .replace(/html\s*\{[^}]*\}/g, "");
 
   return `${base}
 
 .book-preview-root {
-  max-width: 36rem;
-  margin: 0 auto;
-  padding: 2.5rem 1.5rem 4rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.75rem;
+  padding: 2rem 1rem 3.5rem;
 }
 
-.book-preview-root .book-chapter.page-break-before {
-  break-before: page;
-  page-break-before: always;
-  margin-top: 4rem;
-  padding-top: 2rem;
-  border-top: 1px solid rgba(45, 42, 38, 0.08);
+.book-preview-page {
+  width: min(100%, 36rem);
+  min-height: 52rem;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 3.25rem 2.25rem 3.5rem;
+  background: ${pageBg};
+  box-shadow:
+    0 0 0 1px rgba(45, 42, 38, 0.06),
+    0 18px 40px rgba(45, 42, 38, 0.1);
 }
 
-.book-preview-root .part-divider {
+.book-preview-page .title-page {
+  margin-top: 0;
+  min-height: 42rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.book-preview-page .title-page h1 {
+  margin-top: 0;
+}
+
+.book-preview-page .front-matter {
+  margin-top: 0;
+  padding-top: 30%;
+}
+
+.book-preview-page .front-matter.copyright {
+  margin-top: 0;
+  padding-top: 45%;
+}
+
+.book-preview-page .back-matter {
+  margin-top: 0;
+  padding-top: 18%;
+}
+
+.book-preview-page .back-matter h1 {
+  margin-top: 0;
+}
+
+.book-preview-page.preview-blank {
+  min-height: 52rem;
+}
+
+.book-preview-page .book-chapter > h1:first-child {
+  margin-top: 4.5rem;
+}
+
+.book-preview-page .part-divider {
   text-align: center;
-  margin: 3.5rem 0 2rem;
-  page-break-before: always;
+  margin: 0;
+  padding-top: 40%;
 }
 
-.book-preview-root .part-divider h1 {
+.book-preview-page .part-divider h1 {
   margin-top: 0;
   font-variant: small-caps;
   letter-spacing: 0.12em;
+}
+
+.book-preview-page .preview-toc h1 {
+  margin-top: 2rem;
+}
+
+.book-preview-page .preview-toc ol {
+  margin: 2rem 0 0;
+}
+
+.book-preview-page .preview-toc li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0.65em 0;
+  padding-bottom: 0.15em;
+  border-bottom: 1px dotted rgba(45, 42, 38, 0.18);
+}
+
+.book-preview-page .preview-toc .toc-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.book-preview-page .preview-toc .toc-folio {
+  flex-shrink: 0;
+  color: ${t.muted};
+  font-variant-numeric: tabular-nums;
+}
+
+.book-preview-page .preview-toc .toc-note {
+  margin-top: 2rem;
+  text-indent: 0;
+  font-size: 0.8em;
+  font-style: italic;
+  color: ${t.muted};
 }
 `;
 }

@@ -28,9 +28,13 @@ function flattenDoc(doc: ProseMirrorNode): {
   return { text, map };
 }
 
-function excerptCandidates(raw: string): string[] {
+function excerptCandidates(
+  raw: string,
+  opts?: { allowShortPrefixes?: boolean },
+): string[] {
   const cleaned = raw.replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
+  const allowShortPrefixes = opts?.allowShortPrefixes !== false;
 
   const folded = cleaned
     .split("")
@@ -54,12 +58,17 @@ function excerptCandidates(raw: string): string[] {
     if (stripped.length >= 2) out.push(stripped);
     // Mid-quote ellipsis / "[…]" from paraphrased AI excerpts — try each contiguous chunk
     for (const chunk of base.split(/\u2026|\.{3}|\[[^\]]*\]/)) {
-      const part = chunk.replace(/^["'`“”‘’.,;:!\s]+|["'`“”‘’.,;:!\s]+$/g, "").trim();
+      const part = chunk
+        .replace(/^["'`“”‘’.,;:!\s]+|["'`“”‘’.,;:!\s]+$/g, "")
+        .trim();
       if (part.length >= 8) out.push(part);
     }
-    const lengths = [base.length, 96, 64, 40, 24, 16];
-    for (const len of lengths) {
-      if (base.length > len) out.push(base.slice(0, len).trim());
+    // Short prefixes help navigate a drifted highlight — never for Insert.
+    if (allowShortPrefixes) {
+      const lengths = [base.length, 96, 64, 40, 24, 16];
+      for (const len of lengths) {
+        if (base.length > len) out.push(base.slice(0, len).trim());
+      }
     }
   }
 
@@ -103,18 +112,34 @@ function findByLeadingWords(
   return null;
 }
 
+export type FindExcerptOptions = {
+  /**
+   * When false (Insert), refuse short prefix / leading-word fallbacks so we
+   * don’t replace three words with a full rewrite.
+   */
+  allowPartial?: boolean;
+};
+
 /** Locate an AI-flag excerpt in the ProseMirror doc (whitespace + punctuation tolerant). */
 export function findExcerptRange(
   doc: ProseMirrorNode,
   excerpt: string,
+  options?: FindExcerptOptions,
 ): { from: number; to: number } | null {
   const raw = excerpt.replace(/\s+/g, " ").trim();
   if (raw.length < 2) return null;
+  const allowPartial = options?.allowPartial !== false;
+  const minChars = allowPartial
+    ? 2
+    : Math.min(Math.max(24, Math.floor(raw.length * 0.75)), raw.length);
 
   const { text, map } = flattenDoc(doc);
   if (!text) return null;
 
-  for (const candidate of excerptCandidates(raw)) {
+  for (const candidate of excerptCandidates(raw, {
+    allowShortPrefixes: allowPartial,
+  })) {
+    if (candidate.length < minChars) continue;
     const pattern = escapeRegExp(candidate).replace(/\\ /g, "\\s+");
     const re = new RegExp(pattern, "i");
     const match = re.exec(text);
@@ -130,7 +155,65 @@ export function findExcerptRange(
     };
   }
 
+  if (!allowPartial) return null;
   return findByLeadingWords(text, map, raw);
+}
+
+/**
+ * If the matched span is much shorter than the rewrite, grow it to the
+ * surrounding sentence/clause inside the same paragraph so Insert is clean.
+ */
+function expandRangeForRewrite(
+  doc: ProseMirrorNode,
+  range: { from: number; to: number },
+  excerpt: string,
+  replacement: string,
+): { from: number; to: number } {
+  const excerptLen = excerpt.replace(/\s+/g, " ").trim().length;
+  const replLen = replacement.replace(/\s+/g, " ").trim().length;
+  if (excerptLen >= 80 && excerptLen >= replLen * 0.55) return range;
+
+  try {
+    const $from = doc.resolve(range.from);
+    if (!$from.parent.isTextblock) return range;
+    const blockFrom = $from.start();
+    const blockTo = $from.end();
+    const blockText = doc.textBetween(blockFrom, blockTo, " ", " ");
+    if (blockText.length < 8) return range;
+
+    const localFrom = Math.max(0, range.from - blockFrom);
+    const localTo = Math.min(blockText.length, range.to - blockFrom);
+    if (localTo <= localFrom) return range;
+
+    const isBoundary = (i: number) => {
+      if (i <= 0 || i >= blockText.length) return true;
+      const ch = blockText[i - 1]!;
+      if (!/[.!?…]/.test(ch)) return false;
+      const next = blockText[i];
+      return !next || /\s/.test(next) || /["”']/.test(next);
+    };
+
+    let start = localFrom;
+    while (start > 0 && !isBoundary(start)) start -= 1;
+    while (start < localFrom && /\s/.test(blockText[start]!)) start += 1;
+
+    let end = localTo;
+    while (end < blockText.length && !isBoundary(end)) end += 1;
+    // Include trailing sentence punctuation.
+    while (end < blockText.length && /[.!?…"”']/.test(blockText[end]!)) {
+      end += 1;
+    }
+
+    const expandedLen = end - start;
+    if (expandedLen < excerptLen) return range;
+    // Don’t swallow the whole paragraph when the rewrite is a short fix.
+    if (expandedLen > Math.max(replLen * 2.5, 420)) return range;
+    if (expandedLen > 520) return range;
+
+    return { from: blockFrom + start, to: blockFrom + end };
+  } catch {
+    return range;
+  }
 }
 
 function findScrollParent(from: HTMLElement): HTMLElement | null {
@@ -218,4 +301,47 @@ export function focusEditorExcerpt(
   });
 
   return range;
+}
+
+/**
+ * Replace a findable excerpt with Clarence’s suggested rewrite.
+ * Returns false if the excerpt can’t be located in the open editor.
+ */
+export function replaceEditorExcerpt(
+  editor: Editor,
+  excerpt: string,
+  replacement: string,
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const next = replacement.replace(/\s+/g, " ").trim();
+  if (!excerpt.trim() || !next) return false;
+
+  const found = findExcerptRange(editor.state.doc, excerpt, {
+    allowPartial: false,
+  });
+  if (!found) return false;
+
+  const range = expandRangeForRewrite(
+    editor.state.doc,
+    found,
+    excerpt,
+    next,
+  );
+
+  const ok = editor
+    .chain()
+    .focus()
+    .insertContentAt(
+      { from: range.from, to: range.to },
+      next,
+      { updateSelection: true },
+    )
+    .run();
+
+  if (!ok) return false;
+
+  requestAnimationFrame(() => {
+    scrollEditorPosIntoView(editor, range.from);
+  });
+  return true;
 }

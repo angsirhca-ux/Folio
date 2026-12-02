@@ -9,6 +9,9 @@ import type {
   DevelopmentalPass,
   DevelopmentalPassKind,
   DevelopmentalSeverity,
+  DevelopmentalVoiceLock,
+  NarrativePersonLock,
+  NarrativeTenseLock,
 } from "./types";
 import { DEVELOPMENTAL_CATEGORY_META } from "./types";
 import { asObjectArray } from "./asObjectArray";
@@ -210,6 +213,29 @@ export type ReviewTextWindow = {
 };
 
 export type NarrativePerson = "first" | "second" | "third" | "mixed";
+export type NarrativeTense = "past" | "present" | "mixed";
+
+export const DEFAULT_VOICE_LOCK: DevelopmentalVoiceLock = {
+  person: "auto",
+  tense: "auto",
+};
+
+export function normalizeVoiceLock(
+  raw: DevelopmentalEditorState["voice"] | null | undefined,
+): DevelopmentalVoiceLock {
+  const person: NarrativePersonLock =
+    raw?.person === "first" ||
+    raw?.person === "second" ||
+    raw?.person === "third" ||
+    raw?.person === "auto"
+      ? raw.person
+      : "auto";
+  const tense: NarrativeTenseLock =
+    raw?.tense === "past" || raw?.tense === "present" || raw?.tense === "auto"
+      ? raw.tense
+      : "auto";
+  return { person, tense };
+}
 
 /**
  * Heuristic narrative person from a prose sample — used so EXAMPLE suggestions
@@ -250,6 +276,26 @@ export function detectNarrativePerson(plain: string): NarrativePerson {
   return "mixed";
 }
 
+/**
+ * Heuristic narrative tense — past vs present — for rewrite locking.
+ */
+export function detectNarrativeTense(plain: string): NarrativeTense {
+  const sample = plain.slice(0, 12_000);
+  const past =
+    (sample.match(/\b(was|were|had|did|said|went|came|looked|felt|thought|knew|saw|heard|walked|turned|asked|replied|whispered|smiled|opened|closed)\b/gi) ??
+      []).length;
+  const present =
+    (sample.match(/\b(am|is|are|do|does|say|says|go|goes|come|comes|look|looks|feel|feels|think|thinks|know|knows|see|sees|hear|hears|walk|walks|turn|turns|ask|asks)\b/gi) ??
+      []).length;
+  const total = past + present;
+  if (total < 10) return "mixed";
+  const pastShare = past / total;
+  const presentShare = present / total;
+  if (pastShare >= 0.55 && pastShare > presentShare) return "past";
+  if (presentShare >= 0.55 && presentShare > pastShare) return "present";
+  return "mixed";
+}
+
 export function narrativePersonLabel(person: NarrativePerson): string {
   if (person === "first") return "FIRST PERSON (I / me / my)";
   if (person === "second") return "SECOND PERSON (you / your)";
@@ -257,17 +303,76 @@ export function narrativePersonLabel(person: NarrativePerson): string {
   return "MIXED or unclear — match whatever person the flagged excerpt uses";
 }
 
+export function narrativeTenseLabel(tense: NarrativeTense): string {
+  if (tense === "past") return "PAST TENSE (was / said / walked)";
+  if (tense === "present") return "PRESENT TENSE (am / say / walk)";
+  return "MIXED or unclear — match whatever tense the flagged excerpt uses";
+}
+
+export function resolveNarrativeVoice(
+  plain: string,
+  lock?: DevelopmentalVoiceLock | null,
+): {
+  person: NarrativePerson;
+  tense: NarrativeTense;
+  personLocked: boolean;
+  tenseLocked: boolean;
+} {
+  const normalized = normalizeVoiceLock(lock);
+  const personLocked = normalized.person !== "auto";
+  const tenseLocked = normalized.tense !== "auto";
+  return {
+    person: personLocked
+      ? (normalized.person as NarrativePerson)
+      : detectNarrativePerson(plain),
+    tense: tenseLocked
+      ? (normalized.tense as NarrativeTense)
+      : detectNarrativeTense(plain),
+    personLocked,
+    tenseLocked,
+  };
+}
+
 /** Reminder block injected into every review call (esp. later windows). */
-/** Reminder block injected into every review call (esp. later windows). */
-export function suggestionQualityRules(person: NarrativePerson): string {
+export function suggestionQualityRules(
+  person: NarrativePerson,
+  tense: NarrativeTense = "mixed",
+  opts?: { personLocked?: boolean; tenseLocked?: boolean },
+): string {
   const personLine = narrativePersonLabel(person);
+  const tenseLine = narrativeTenseLabel(tense);
+  const personHard =
+    person === "first"
+      ? "HARD LOCK: rewrites MUST use I / me / my. Do NOT switch to she/he/they/the protagonist. Third-person rewrites are INVALID."
+      : person === "second"
+        ? "HARD LOCK: rewrites MUST use you / your. Do NOT switch to I or she/he/they."
+        : person === "third"
+          ? "HARD LOCK: rewrites MUST stay in third person (he/she/they). Do NOT switch to I/me/my."
+          : "Match the grammatical person of the flagged excerpt exactly — never invent a different person.";
+  const tenseHard =
+    tense === "past"
+      ? "HARD LOCK: rewrites MUST stay in past tense. Do NOT flip to present."
+      : tense === "present"
+        ? "HARD LOCK: rewrites MUST stay in present tense. Do NOT flip to past."
+        : "Match the tense of the flagged excerpt exactly.";
+  const lockNote = [
+    opts?.personLocked ? "Author locked narrative person." : null,
+    opts?.tenseLocked ? "Author locked narrative tense." : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return `SUGGESTION FORMAT (same bar for every window of a long chapter):
-- Exactly ONE suggestion per flag. Commit to a single concrete rewrite the author could paste in.
+- Exactly ONE suggestion per flag. Commit to a single concrete rewrite the author could insert in place of the excerpt.
+- EXCERPT ↔ SUGGESTION PAIRING (critical for Insert): the excerpt must be the FULL contiguous span the rewrite replaces — usually a complete sentence or independent clause, not a 2–5 word stub. If the suggestion rewrites a sentence, excerpt that whole sentence (or the whole clause). A short keyword highlight with a long rewrite is INVALID.
+- Aim for excerpts of ~40–320 characters when the prose supports it. Prefer too much of the sentence over too little.
 - Write the rewrite IN THE AUTHOR'S VOICE — match their diction, rhythm, sentence length, and tone. Do not clean up their style or make it "better writing." Match it.
-- The rewrite MUST use the chapter's narrative person: ${personLine}. First-person chapters get I/me/my. Third gets she/he/they. Never drift.
+- Narrative person: ${personLine}. ${personHard}
+- Narrative tense: ${tenseLine}. ${tenseHard}
+${lockNote ? `- ${lockNote}` : ""}
 - Be specific: name the gesture, the image, the sensory detail. Never "show the emotion" or "reveal the tension" — actually write what that looks like on the page.
 - Do NOT hedge. No "perhaps consider," no "you might try," no "something like." Just write the line.
-- Keep it tight — a sentence or two, rarely three. Enough to show the move, not rewrite the paragraph.
+- Keep the rewrite tight — a sentence or two, rarely three. It should drop cleanly in place of the excerpt with no leftover words.
 - Same commitment and specificity in every window. Don't go vague in window 2+.`;
 }
 
@@ -386,6 +491,38 @@ export function partitionChapterReviewWindows(
   }));
 }
 
+/**
+ * Review windows for a single scene (optionally split if the scene is huge).
+ * Returns [] when the scene index is out of range or empty.
+ */
+export function partitionSceneReviewWindows(
+  chapter: Pick<Chapter, "content" | "scenes" | "title">,
+  sceneIndex: number,
+  maxChars = REVIEW_WINDOW_CHARS,
+): ReviewTextWindow[] {
+  if (sceneIndex < 0 || !Number.isFinite(sceneIndex)) return [];
+
+  const parts = getSceneHtmlParts(chapter.content ?? "");
+  if (sceneIndex >= parts.length) return [];
+
+  const html = parts[sceneIndex] ?? "";
+  const plain = chapterToPlainText(html);
+  if (!plain.trim()) return [];
+
+  const scenes = chapter.scenes ?? [];
+  const title =
+    scenes[sceneIndex]?.title?.trim() || `Scene ${sceneIndex + 1}`;
+  const pieces = splitOversizedPlain(plain, maxChars);
+
+  return pieces.map((piece, i) => ({
+    index: i,
+    total: pieces.length,
+    label:
+      pieces.length > 1 ? `${title} (${i + 1}/${pieces.length})` : title,
+    plain: piece,
+  }));
+}
+
 export type ReviewPayload = {
   summary: string;
   flags: Array<{
@@ -424,7 +561,7 @@ function normalizeExcerpt(raw: string): string {
     .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 280);
+    .slice(0, 520);
 }
 
 const COPY_CATEGORIES: DevelopmentalFlagCategory[] = [
@@ -1007,14 +1144,19 @@ export function buildReviewContext(args: {
   windowNote?: string;
   /** Whole-chapter person prior (prefer over window-only detection). */
   narrativePerson?: NarrativePerson;
+  narrativeTense?: NarrativeTense;
+  personLocked?: boolean;
+  tenseLocked?: boolean;
 }): string {
   const plain =
     args.plainOverride?.trim() ||
     truncateChapterPlain(chapterToPlainText(args.chapter.content));
   const fullPlain = chapterToPlainText(args.chapter.content ?? "");
-  const person =
-    args.narrativePerson ??
-    detectNarrativePerson(fullPlain || plain);
+  const detected = resolveNarrativeVoice(fullPlain || plain);
+  const person = args.narrativePerson ?? detected.person;
+  const tense = args.narrativeTense ?? detected.tense;
+  const personLocked = Boolean(args.personLocked);
+  const tenseLocked = Boolean(args.tenseLocked);
   const cast = (args.book.characters ?? [])
     .slice(0, 40)
     .map((c) => {
@@ -1080,10 +1222,15 @@ export function buildReviewContext(args: {
     args.book.author ? `Author: ${args.book.author}` : "",
     `Pass: ${chapterPassLabel(args.kind)}`,
     `Chapter under review ONLY: ${args.chapter.title}`,
-    `NARRATIVE PERSON for this chapter: ${narrativePersonLabel(person)}`,
+    `NARRATIVE PERSON for this chapter: ${narrativePersonLabel(person)}${
+      personLocked ? " (AUTHOR LOCK — do not override)" : ""
+    }`,
+    `NARRATIVE TENSE for this chapter: ${narrativeTenseLabel(tense)}${
+      tenseLocked ? " (AUTHOR LOCK — do not override)" : ""
+    }`,
     args.windowNote ? args.windowNote : "",
     "",
-    suggestionQualityRules(person),
+    suggestionQualityRules(person, tense, { personLocked, tenseLocked }),
     "",
     "AUTHOR PREFERENCES (from ✓ liked / ✕ not useful on prior flags — respect tone; do not suppress real issues solely because of dislike):",
     preferencesBlock,
@@ -1123,13 +1270,13 @@ YOUR VOICE:
 - When something is good, say so in 3 words, not a paragraph. When something is wrong, say why it matters to the reading experience.
 
 HARD RULES:
-- Do NOT insert, paste, or apply anything into the manuscript. Suggestions exist only in this review response.
+- You never write into the manuscript yourself. Return suggestions in this review so the author can insert a rewrite in place of an excerpt when they choose.
 - The summary alone is NOT enough. You MUST return discrete flags for concrete moments in the text.
 - Emit the flags array BEFORE writing the summary. Keep the summary to ONE or TWO short sentences \u2014 an honest take on this chapter's biggest strengths and weaknesses on THIS pass. Never a laundry list.
-- Every flag needs: a short verbatim excerpt the author can find on the page, a diagnostic note explaining why it matters, and ONE concrete suggestion — a rewrite in the author's voice that they could paste in. No hedging, no "perhaps consider." Just write the line.
-- The suggestion MUST match the chapter's grammatical person (see NARRATIVE PERSON). First-person chapters get first-person rewrites. Do not drift.
+- Every flag needs: a verbatim excerpt the author can find on the page, a diagnostic note explaining why it matters, and ONE concrete suggestion — a rewrite in the author's voice that they could insert in place of the excerpt. No hedging, no "perhaps consider." Just write the line.
+- The suggestion MUST match the chapter's grammatical person AND tense (see NARRATIVE PERSON / NARRATIVE TENSE). First-person chapters get I/me/my rewrites — never she/he/they. Do not drift person or tense.
 - When a long chapter is split into windows, maintain the same editorial voice and specificity in every window.
-- EXCERPT is for page highlight — copy a short contiguous phrase EXACTLY as it appears in the chapter text (prefer under ~120 characters). No paraphrase, no ellipsis mid-quote, no "...", no invented words. If you cannot copy it verbatim, do not flag it.
+- EXCERPT is the replace target AND the page highlight — copy the FULL contiguous span the rewrite will replace, EXACTLY as it appears in the chapter text (complete sentence or clause; typically ~40–320 characters). Do NOT quote only a keyword or a few words when the suggestion rewrites the surrounding sentence. No paraphrase, no mid-quote ellipsis, no "...", no invented words. If you cannot copy it verbatim, do not flag it.
 
 SEVERITY \u2014 use these deliberately:
 - "issue" \u2014 this actively hurts the reading experience. Pulls the reader out. Breaks trust, voice, or logic. Worth fixing before anything else.
@@ -1242,7 +1389,7 @@ export function reviewToolForKind(kind: DevelopmentalPassKind) {
   const categories = categoriesForPass(kind);
   return {
     name: REVIEW_TOOL_NAME,
-    description: `Save editorial flags for this ${chapterPassLabel(kind)} pass. Flags first, summary last. Flag what actually matters \u2014 fewer sharp observations over comprehensive nit-picking. Suggestions stay in this review only \u2014 never applied to the manuscript.`,
+    description: `Save editorial flags for this ${chapterPassLabel(kind)} pass. Flags first, summary last. Flag what actually matters \u2014 fewer sharp observations over comprehensive nit-picking. Each suggestion is an optional rewrite the author may insert in place of the excerpt.`,
     input_schema: {
       type: "object" as const,
       properties: {
@@ -1264,7 +1411,7 @@ export function reviewToolForKind(kind: DevelopmentalPassKind) {
               excerpt: {
                 type: "string",
                 description:
-                  "Short contiguous verbatim quote copied exactly from the chapter text (for page highlight). No paraphrase, no mid-quote ellipsis.",
+                  "Full contiguous verbatim span the rewrite replaces — usually a complete sentence or clause (~40–320 chars), copied exactly from the chapter. Not a 2–5 word stub. No paraphrase, no mid-quote ellipsis.",
               },
               note: {
                 type: "string",
@@ -1273,7 +1420,7 @@ export function reviewToolForKind(kind: DevelopmentalPassKind) {
               suggestions: {
                 type: "array",
                 description:
-                  "One concrete rewrite in the author's voice — a sentence or two they could paste in. No hedging. Match the chapter's narrative person.",
+                  "One concrete rewrite in the author's voice that drops in place of the excerpt (same span of meaning). No hedging. Match person and tense.",
                 items: { type: "string" },
                 minItems: 1,
                 maxItems: 1,

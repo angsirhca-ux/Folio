@@ -1,8 +1,10 @@
 import JSZip from "jszip";
 import type { Book } from "@/lib/types";
 import { coverDataUrlParts } from "@/lib/coverImage";
+import { defaultChapterTitle } from "@/lib/chapterHeading";
 import { epubStylesheet } from "@/lib/format/tokens";
 import {
+  backMatterSections,
   chaptersForCompile,
   compileOptionsForBook,
   frontMatterSections,
@@ -74,7 +76,10 @@ export async function buildEpub(
   );
 
   const oebps = zip.folder("OEBPS")!;
-  oebps.file("styles.css", epubStylesheet(options.preset));
+  oebps.file(
+    "styles.css",
+    epubStylesheet(options.preset, options.blackAndWhite),
+  );
 
   const coverParts = publish.coverImage
     ? coverDataUrlParts(publish.coverImage)
@@ -153,7 +158,7 @@ export async function buildEpub(
     oebps.file(
       href,
       xhtmlDocument(
-        chapter.title || `Chapter ${index + 1}`,
+        chapter.title || defaultChapterTitle(index + 1),
         body,
         "styles.css",
         language,
@@ -162,11 +167,30 @@ export async function buildEpub(
     return {
       id: `chap${pad(index + 1)}`,
       href,
-      title: chapter.title || `Chapter ${index + 1}`,
+      title: chapter.title || defaultChapterTitle(index + 1),
     };
   });
 
-  const navList = [...fmFiles, ...chapterFiles]
+  const bmSections = backMatterSections(book, options);
+  const bmFiles = bmSections.map((section, index) => {
+    const href = `back-${pad(index + 1)}.xhtml`;
+    oebps.file(
+      href,
+      xhtmlDocument(
+        section.title,
+        frontMatterSectionToXhtml(section),
+        "styles.css",
+        language,
+      ),
+    );
+    return {
+      id: `back${pad(index + 1)}`,
+      href,
+      title: section.title,
+    };
+  });
+
+  const navList = [...fmFiles, ...chapterFiles, ...bmFiles]
     .map(
       (c) =>
         `      <li><a href="${c.href}">${escapeXml(c.title)}</a></li>`,
@@ -245,6 +269,12 @@ ${navList}
       <content src="${c.href}"/>
     </navPoint>`);
   }
+  for (const f of bmFiles) {
+    ncxPoints.push(`    <navPoint id="${f.id}" playOrder="${playOrder++}">
+      <navLabel><text>${escapeXml(f.title)}</text></navLabel>
+      <content src="${f.href}"/>
+    </navPoint>`);
+  }
 
   oebps.file(
     "toc.ncx",
@@ -286,6 +316,10 @@ ${ncxPoints.join("\n")}
       (c) =>
         `    <item id="${c.id}" href="${c.href}" media-type="application/xhtml+xml"/>`,
     ),
+    ...bmFiles.map(
+      (f) =>
+        `    <item id="${f.id}" href="${f.href}" media-type="application/xhtml+xml"/>`,
+    ),
   ].join("\n");
 
   const spineItems = [
@@ -295,6 +329,7 @@ ${ncxPoints.join("\n")}
       : []),
     ...fmFiles.map((f) => `    <itemref idref="${f.id}"/>`),
     ...chapterFiles.map((c) => `    <itemref idref="${c.id}"/>`),
+    ...bmFiles.map((f) => `    <itemref idref="${f.id}"/>`),
   ].join("\n");
 
   const metaExtra = [

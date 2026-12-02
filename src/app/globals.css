@@ -184,6 +184,22 @@ body {
   -webkit-hyphens: none !important;
 }
 
+/* Chapter subtitle — place, date, or ornament under the title */
+.manuscript-editor .ProseMirror > p.chapter-subtitle,
+.manuscript-editor .ProseMirror > p[data-folio-style="subtitle"] {
+  font-family: var(--font-display);
+  font-size: 0.92em;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  line-height: 1.45;
+  text-align: center !important;
+  text-align-last: center !important;
+  text-indent: 0 !important;
+  color: var(--ink-muted);
+  margin: 0 0 1.6em;
+}
+
 .manuscript-editor .ProseMirror > p[data-text-align="right"] {
   text-align: right !important;
   text-align-last: right !important;
@@ -207,15 +223,27 @@ body {
   text-indent: 0;
 }
 
-/* Optional elegant drop cap on first paragraph after chapter title */
-.manuscript-editor h1 + p::first-letter {
+/* Drop cap — manual (format bar) or first body paragraph after the chapter title
+   (skips a centered subtitle / POV line under the H1). */
+.manuscript-editor .ProseMirror > p.drop-cap::first-letter,
+.manuscript-editor .ProseMirror > p[data-folio-style="dropcap"]::first-letter,
+.manuscript-editor h1 + p:not([data-text-align="center"]):not([data-text-align="right"]):not([data-folio-style="subtitle"]):not(.chapter-subtitle):not(.scene-break)::first-letter,
+.manuscript-editor h1 + p.chapter-subtitle + p:not([data-text-align="center"]):not([data-folio-style="subtitle"])::first-letter,
+.manuscript-editor h1 + p[data-folio-style="subtitle"] + p:not([data-text-align="center"]):not([data-folio-style="subtitle"])::first-letter,
+.manuscript-editor h1 + p[data-text-align="center"] + p:not([data-text-align="center"]):not([data-folio-style="subtitle"])::first-letter {
   font-family: var(--font-display);
   float: left;
-  font-size: 3.6em;
-  line-height: 0.78;
-  padding: 0.08em 0.1em 0 0;
+  font-size: 4.6em;
+  line-height: 0.72;
+  margin: 0 0.12em 0 0;
+  padding: 0.02em 0.02em 0 0;
   color: var(--accent);
   font-weight: 400;
+}
+
+.manuscript-editor .ProseMirror > p.drop-cap,
+.manuscript-editor .ProseMirror > p[data-folio-style="dropcap"] {
+  text-indent: 0 !important;
 }
 
 .manuscript-editor em,
@@ -344,6 +372,7 @@ body {
   border-radius: 2px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+  cursor: pointer;
 }
 
 .manuscript-editor .review-highlight-active {

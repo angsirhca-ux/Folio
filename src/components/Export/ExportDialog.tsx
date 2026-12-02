@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useBook } from "@/providers/BookProvider";
+import { defaultChapterTitle } from "@/lib/chapterHeading";
 import { preparePublishCover } from "@/lib/coverImage";
 import {
   COMPILE_PRESETS,
@@ -27,6 +28,9 @@ import {
   compileOptionsForBook,
   compileSettingsFromOptions,
   compileWordCount,
+  estimatePrintPageCount,
+  kdpInsideMarginInches,
+  printGeometry,
   type CompileOptions,
   type CompilePreset,
   type PrintTrimSize,
@@ -37,9 +41,7 @@ import { exportDocx } from "@/lib/export/docx";
 import { buildEpub } from "@/lib/export/epub";
 import { bookFilename, downloadBlob } from "@/lib/export/manuscript";
 import { exportPdf } from "@/lib/export/pdf";
-import {
-  estimatePrintPageCount,
-} from "@/lib/export/printSpec";
+import { interiorPageSizeLabel } from "@/lib/export/printSpec";
 import { exportTxt } from "@/lib/export/txt";
 import type { EpubValidationResult } from "@/lib/export/epubCheckTypes";
 import { formatWordCount, cn } from "@/lib/utils";
@@ -47,7 +49,7 @@ import { formatWordCount, cn } from "@/lib/utils";
 interface ExportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onPreview?: () => void;
+  onPreview?: (options: CompileOptions) => void;
 }
 
 type ExportFormat = "epub" | "pdf" | "docx" | "txt" | "cover";
@@ -207,10 +209,7 @@ export function ExportDialog({
   }
 
   const estimatedPages = useMemo(() => {
-    const words = compileWordCount(book, options);
-    return (
-      publish.pageCount ?? estimatePrintPageCount(words, options.trimSize)
-    );
+    return publish.pageCount ?? estimatePrintPageCount(book, options);
   }, [book, options, publish.pageCount]);
 
   async function runExport(format: ExportFormat) {
@@ -320,7 +319,10 @@ export function ExportDialog({
               type="button"
               size="sm"
               variant="outline"
-              onClick={onPreview}
+              onClick={() => {
+                updateCompileSettings(compileSettingsFromOptions(options));
+                onPreview(options);
+              }}
               className="w-full gap-1.5"
             >
               <BookOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -404,7 +406,7 @@ export function ExportDialog({
                           className="h-3.5 w-3.5 accent-[var(--accent)]"
                         />
                         <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
-                          {ch.title?.trim() || `Chapter ${i + 1}`}
+                          {ch.title?.trim() || defaultChapterTitle(i + 1)}
                           {omitted ? (
                             <span className="ml-1.5 text-[0.65rem] uppercase tracking-[0.1em] text-[var(--ink-faint)]">
                               Skipped
@@ -504,7 +506,7 @@ export function ExportDialog({
               <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
                 Table of contents
                 <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
-                  (EPUB)
+                  (EPUB + PDF)
                 </span>
               </span>
               <input
@@ -593,7 +595,59 @@ export function ExportDialog({
                   updateFrontMatter({ copyright: e.target.value })
                 }
                 rows={4}
-                placeholder="Copyright © 2026…"
+                placeholder="Leave blank for a default © notice with title and author…"
+                className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+              />
+            ) : null}
+
+            <p className="pt-1 font-[family-name:var(--font-ui)] text-[0.65rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
+              End matter
+            </p>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                To the Reader
+              </span>
+              <input
+                type="checkbox"
+                checked={options.includeToTheReader}
+                onChange={(e) =>
+                  patchOptions({ includeToTheReader: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
+            {options.includeToTheReader ? (
+              <textarea
+                value={frontMatter.toTheReader ?? ""}
+                onChange={(e) =>
+                  updateFrontMatter({ toTheReader: e.target.value })
+                }
+                rows={4}
+                placeholder="Leave blank for a short default thank-you note…"
+                className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
+              />
+            ) : null}
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                About the Author
+              </span>
+              <input
+                type="checkbox"
+                checked={options.includeAboutTheAuthor}
+                onChange={(e) =>
+                  patchOptions({ includeAboutTheAuthor: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
+            {options.includeAboutTheAuthor ? (
+              <textarea
+                value={frontMatter.aboutTheAuthor ?? ""}
+                onChange={(e) =>
+                  updateFrontMatter({ aboutTheAuthor: e.target.value })
+                }
+                rows={4}
+                placeholder="Leave blank for a one-line default bio…"
                 className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--paper)] px-3 py-2 font-[family-name:var(--font-ui)] text-sm text-[var(--ink)] placeholder:text-[var(--ink-faint)]"
               />
             ) : null}
@@ -802,7 +856,51 @@ export function ExportDialog({
                   </button>
                 ))}
               </div>
+              <p className="mt-1.5 font-[family-name:var(--font-ui)] text-[0.65rem] leading-relaxed text-[var(--ink-faint)]">
+                {options.bleed
+                  ? `PDF page size: ${interiorPageSizeLabel(options.trimSize, true)}. In KDP pick trim ${PRINT_TRIM_OPTIONS.find((t) => t.id === options.trimSize)?.label ?? options.trimSize} and set manuscript Bleed to Yes.`
+                  : `PDF page size: ${interiorPageSizeLabel(options.trimSize, false)} (exact trim). In KDP pick that trim and leave Bleed on No.`}{" "}
+                Gutter for ~{estimatedPages} pages:{" "}
+                {(
+                  printGeometry(options.trimSize, estimatedPages).marginInner /
+                  72
+                ).toFixed(3)}
+                ″ (KDP min {kdpInsideMarginInches(estimatedPages)}″ inside;
+                outer/top/bottom ≥ 0.25″).
+              </p>
             </div>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                Black ink accents
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  (drop caps · cream or white)
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={options.blackAndWhite}
+                onChange={(e) =>
+                  patchOptions({ blackAndWhite: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
+                Corner stars
+                <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
+                  (PDF)
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={options.cornerOrnaments}
+                onChange={(e) =>
+                  patchOptions({ cornerOrnaments: e.target.checked })
+                }
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+            </label>
             <label className="flex cursor-pointer items-center justify-between gap-3">
               <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
                 Running headers
@@ -823,13 +921,20 @@ export function ExportDialog({
               <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
                 Bleed 0.125″
                 <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
-                  (PDF)
+                  (edge art only)
                 </span>
               </span>
               <input
                 type="checkbox"
                 checked={options.bleed}
-                onChange={(e) => patchOptions({ bleed: e.target.checked })}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  patchOptions({
+                    bleed: on,
+                    // Crop marks only make sense inside a bleed zone.
+                    ...(on ? {} : { cropMarks: false }),
+                  });
+                }}
                 className="h-3.5 w-3.5 accent-[var(--accent)]"
               />
             </label>
@@ -837,7 +942,7 @@ export function ExportDialog({
               <span className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
                 Crop marks
                 <span className="ml-1.5 text-[0.7rem] text-[var(--ink-faint)]">
-                  (PDF)
+                  (in bleed)
                 </span>
               </span>
               <input
@@ -851,7 +956,10 @@ export function ExportDialog({
             <div className="grid gap-2 sm:grid-cols-2">
               <label className="block space-y-1">
                 <span className="font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
-                  Paper (spine)
+                  Paper stock
+                  <span className="ml-1 text-[var(--ink-faint)]">
+                    (KDP · spine)
+                  </span>
                 </span>
                 <select
                   value={publish.paper ?? "white"}

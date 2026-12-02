@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { AppSettings, Book, BookCompileSettings, BookFrontMatter, BookPublishMeta, Chapter, ChapterCompileSettings, Character, DevelopmentalMemoryNote, DevelopmentalPass, DumpPage, EncyclopediaEntry, EncyclopediaStack, FamilyTree, Location, ManuscriptIndexData, PlotThread, ResearchEntry, StoryMap, StoryMapLabel, StoryMapPath, StoryMapPin, StoryMapRegion, ThemeId, TrashedBook, BetaMemoryNote, BetaReview, CritiqueMemoryNote, CritiquePackId, CritiqueReview, StyleCompareReview, StyleProfile, StyleReference } from "@/lib/types";
+import type { AppSettings, Book, BookCompileSettings, BookFrontMatter, BookPublishMeta, Chapter, ChapterCompileSettings, Character, DevelopmentalMemoryNote, DevelopmentalPass, DevelopmentalVoiceLock, DumpPage, EncyclopediaEntry, EncyclopediaStack, FamilyTree, Location, ManuscriptIndexData, PlotThread, ResearchEntry, StoryMap, StoryMapLabel, StoryMapPath, StoryMapPin, StoryMapRegion, ThemeId, TrashedBook, BetaMemoryNote, BetaReview, CritiqueMemoryNote, CritiquePackId, CritiqueReview, StyleCompareReview, StyleProfile, StyleReference } from "@/lib/types";
 import {
   createId,
   createBookInLibrary,
@@ -82,7 +82,9 @@ import { themes } from "@/lib/themes";
 import { parsedToBook } from "@/lib/import/parse";
 import type { ParsedManuscript } from "@/lib/import/types";
 import {
+  defaultChapterTitle,
   demoteLeadingChapterHeading,
+  ensureLeadingChapterHeading,
   extractChapterHeading,
   prependChapterHeading,
   renumberNumberedChapters,
@@ -573,7 +575,7 @@ interface BookContextValue {
     payload: SoundtrackComposePayload,
     mode?: "merge" | "replace",
   ) => void;
-  /** Apply a developmental-editor pass (flags + memory). Never rewrites prose. */
+  /** Apply a developmental-editor pass (flags + memory). Author inserts rewrites. */
   applyDevelopmentalReview: (
     pass: DevelopmentalPass,
     memoryUpdates: DevelopmentalMemoryNote[],
@@ -588,6 +590,8 @@ interface BookContextValue {
   ) => void;
   clearDevelopmentalMemory: () => void;
   clearDevelopmentalPasses: () => void;
+  /** Lock Clarence rewrite person / tense (or auto-detect). */
+  setDevelopmentalVoice: (voice: Partial<DevelopmentalVoiceLock>) => void;
   /** Apply a beta-reader review (reactions + craft + memory). Never rewrites prose. */
   applyBetaReview: (
     review: BetaReview,
@@ -1236,11 +1240,16 @@ export function BookProvider({ children }: { children: ReactNode }) {
             const heading = extractChapterHeading(content);
             const title =
               heading === null || heading === "" ? c.title : heading;
-            if (c.content === content && c.title === title) return c;
+            // If the H1 node was deleted entirely, put the title back on the page.
+            const nextContent =
+              heading === null
+                ? ensureLeadingChapterHeading(content, title)
+                : content;
+            if (c.content === nextContent && c.title === title) return c;
             // Keep scene-card sync off the typing path — debounced separately.
             return {
               ...c,
-              content,
+              content: nextContent,
               title,
               updatedAt: Date.now(),
             };
@@ -1457,9 +1466,9 @@ export function BookProvider({ children }: { children: ReactNode }) {
           const n = insertAt + 1;
           const chapter = {
             id,
-            title: `Chapter ${n}`,
+            title: defaultChapterTitle(n),
             summary: "",
-            content: `<h1>Chapter ${n}</h1><p></p>`,
+            content: `<h1>${defaultChapterTitle(n)}</h1><p></p>`,
             notes: "",
             scenes: [scene],
             createdAt: Date.now(),
@@ -1482,7 +1491,8 @@ export function BookProvider({ children }: { children: ReactNode }) {
 
           const keptHeading = extractChapterHeading(split.before)?.trim();
           const keptTitle = keptHeading || source.title;
-          const movedTitle = split.afterTitle?.trim() || `Chapter ${index + 2}`;
+          const movedTitle =
+            split.afterTitle?.trim() || defaultChapterTitle(index + 2);
 
           const kept = syncScenesFromManuscript({
             ...source,
@@ -2078,7 +2088,7 @@ export function BookProvider({ children }: { children: ReactNode }) {
           const title =
             scene.title && scene.title !== "Untitled Scene"
               ? scene.title
-              : `Chapter ${b.chapters.length + 1}`;
+              : defaultChapterTitle(b.chapters.length + 1);
           const newScene = createScene({
             title: "Untitled Scene",
             synopsis: scene.synopsis,
@@ -3134,6 +3144,30 @@ export function BookProvider({ children }: { children: ReactNode }) {
             passes: [],
           },
         })),
+      setDevelopmentalVoice: (voice) =>
+        updateBook((b) => {
+          const prev = b.developmentalEditor ?? { memory: [], passes: [] };
+          const nextPerson =
+            voice.person === "auto" ||
+            voice.person === "first" ||
+            voice.person === "second" ||
+            voice.person === "third"
+              ? voice.person
+              : prev.voice?.person ?? "auto";
+          const nextTense =
+            voice.tense === "auto" ||
+            voice.tense === "past" ||
+            voice.tense === "present"
+              ? voice.tense
+              : prev.voice?.tense ?? "auto";
+          return {
+            ...b,
+            developmentalEditor: {
+              ...prev,
+              voice: { person: nextPerson, tense: nextTense },
+            },
+          };
+        }),
       applyBetaReview: (review, memoryUpdates) =>
         updateBook((b) => ({
           ...b,

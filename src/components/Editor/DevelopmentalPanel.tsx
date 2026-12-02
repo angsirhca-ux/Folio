@@ -26,12 +26,17 @@ import {
   dedupeDevelopmentalFlags,
   formatTryNextPin,
   latestPassForChapter,
+  normalizeVoiceLock,
   partitionChapterReviewWindows,
+  partitionSceneReviewWindows,
   splitEditorMemory,
   type ReviewTextWindow,
 } from "@/lib/developmentalEditor";
 import { createId, cn } from "@/lib/utils";
-import { focusEditorExcerpt } from "@/lib/editorNavigate";
+import {
+  focusEditorExcerpt,
+  replaceEditorExcerpt,
+} from "@/lib/editorNavigate";
 import { formatRelativeDate } from "@/lib/scenes";
 import {
   DEVELOPMENTAL_CATEGORY_META,
@@ -41,6 +46,9 @@ import {
   type DevelopmentalPassKind,
   type DevelopmentalSeverity,
   type DevelopmentalFlag,
+  type DevelopmentalVoiceLock,
+  type NarrativePersonLock,
+  type NarrativeTenseLock,
   type Scene,
 } from "@/lib/types";
 
@@ -74,6 +82,8 @@ async function reviewChapterWindow(
   passes: DevelopmentalPass[],
   reviewWindow: ReviewTextWindow,
   signal?: AbortSignal,
+  reviewScope: "scene" | "chapter" = "chapter",
+  voice?: DevelopmentalVoiceLock,
 ): Promise<{
   pass: DevelopmentalPass;
   memoryUpdates: DevelopmentalMemoryNote[];
@@ -88,6 +98,8 @@ async function reviewChapterWindow(
       memory,
       passes,
       window: reviewWindow,
+      reviewScope,
+      voice,
     }),
     signal,
   });
@@ -113,15 +125,28 @@ async function reviewChapter(
   passes: DevelopmentalPass[],
   onWindow?: (info: { index: number; total: number; label: string }) => void,
   outerSignal?: AbortSignal,
+  scope?: { sceneIndex: number; sceneTitle: string } | null,
+  voice?: DevelopmentalVoiceLock,
 ): Promise<{
   pass: DevelopmentalPass;
   memoryUpdates: DevelopmentalMemoryNote[];
 }> {
-  const windows = partitionChapterReviewWindows({
+  const chapterSlice = {
     title: chapter.title,
     content: chapter.content,
     scenes: (chapter.scenes ?? []) as Scene[],
-  });
+  };
+  const windows = scope
+    ? partitionSceneReviewWindows(chapterSlice, scope.sceneIndex)
+    : partitionChapterReviewWindows(chapterSlice);
+
+  if (windows.length === 0) {
+    throw new Error(
+      scope
+        ? "That scene looks empty — pick another scene or run the whole chapter."
+        : "This chapter looks empty.",
+    );
+  }
 
   const allFlags: DevelopmentalFlag[] = [];
   const summaries: string[] = [];
@@ -153,8 +178,21 @@ async function reviewChapter(
         passes,
         reviewWindow,
         controller.signal,
+        scope ? "scene" : "chapter",
+        voice,
       );
-      allFlags.push(...(Array.isArray(pass.flags) ? pass.flags : []));
+      const flags = (Array.isArray(pass.flags) ? pass.flags : []).map((f) =>
+        scope
+          ? {
+              ...f,
+              sceneIndex:
+                typeof f.sceneIndex === "number"
+                  ? f.sceneIndex
+                  : scope.sceneIndex,
+            }
+          : f,
+      );
+      allFlags.push(...flags);
       if (pass.summary.trim()) summaries.push(pass.summary.trim());
       allMemory.push(...(memoryUpdates ?? []));
     } finally {
@@ -180,6 +218,9 @@ async function reviewChapter(
       chapterId: chapter.id,
       chapterTitle: chapter.title,
       createdAt: Date.now(),
+      ...(scope
+        ? { sceneIndex: scope.sceneIndex, sceneTitle: scope.sceneTitle }
+        : {}),
       summary: summaries.join("\n\n").slice(0, 1600),
       flags: dedupeDevelopmentalFlags(allFlags),
     },
@@ -280,6 +321,7 @@ export function DevelopmentalPanel({
     applyDevelopmentalReview,
     updateDevelopmentalFlag,
     clearDevelopmentalMemory,
+    setDevelopmentalVoice,
     focusScene,
     selectChapter,
     librarySeries,
@@ -292,6 +334,8 @@ export function DevelopmentalPanel({
   const [busyElapsedSec, setBusyElapsedSec] = useState(0);
   const [busyProgress, setBusyProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Chapter craft runs can target the focused scene (best for copy / line). */
+  const [reviewScope, setReviewScope] = useState<"scene" | "chapter">("chapter");
   const viewKind = passKind;
   const setViewKind = onPassKindChange;
   const [showMemory, setShowMemory] = useState(false);
@@ -307,6 +351,8 @@ export function DevelopmentalPanel({
   } | null>(null);
 
   const editorState = book.developmentalEditor ?? { memory: [], passes: [] };
+  const voiceLock = normalizeVoiceLock(editorState.voice);
+  const flagListRef = useRef<HTMLDivElement | null>(null);
 
   const focusedScene = useMemo(() => {
     if (
@@ -316,8 +362,19 @@ export function DevelopmentalPanel({
     ) {
       return null;
     }
-    return activeChapter.scenes[sceneFocus.sceneIndex] ?? null;
+    const scene = activeChapter.scenes[sceneFocus.sceneIndex] ?? null;
+    if (!scene) return null;
+    return {
+      scene,
+      index: sceneFocus.sceneIndex,
+      title: scene.title?.trim() || `Scene ${sceneFocus.sceneIndex + 1}`,
+    };
   }, [sceneFocus, activeChapter]);
+
+  useEffect(() => {
+    if (focusedScene) setReviewScope("scene");
+    else setReviewScope("chapter");
+  }, [focusedScene?.index, focusedScene?.scene.id]);
 
   function pinTryNext(flag: DevelopmentalFlag, suggestion: string, key: string) {
     const block = formatTryNextPin({
@@ -326,8 +383,8 @@ export function DevelopmentalPanel({
       note: flag.note,
     });
     if (focusedScene) {
-      updateScene(focusedScene.id, {
-        notes: appendPrivateNote(focusedScene.notes ?? "", block),
+      updateScene(focusedScene.scene.id, {
+        notes: appendPrivateNote(focusedScene.scene.notes ?? "", block),
       });
     } else {
       updateChapterNotes(appendPrivateNote(activeChapter.notes ?? "", block));
@@ -433,6 +490,13 @@ export function DevelopmentalPanel({
           );
           applyDevelopmentalReview(pass, memoryUpdates);
         } else {
+          const sceneScope =
+            reviewScope === "scene" && focusedScene
+              ? {
+                  sceneIndex: focusedScene.index,
+                  sceneTitle: focusedScene.title,
+                }
+              : null;
           const { pass, memoryUpdates } = await reviewChapter(
             kind,
             {
@@ -454,12 +518,18 @@ export function DevelopmentalPanel({
             },
             editorState.memory,
             editorState.passes ?? [],
-            ({ index, total }) => {
+            ({ index, total, label }) => {
               setBusyProgress(
-                total > 1 ? `Part ${index + 1} of ${total}` : null,
+                total > 1
+                  ? `Part ${index + 1} of ${total}`
+                  : sceneScope
+                    ? label
+                    : null,
               );
             },
             controller.signal,
+            sceneScope,
+            voiceLock,
           );
           applyDevelopmentalReview(pass, memoryUpdates);
         }
@@ -490,8 +560,26 @@ export function DevelopmentalPanel({
       editorState.memory,
       editorState.passes,
       applyDevelopmentalReview,
+      reviewScope,
+      focusedScene,
+      voiceLock,
     ],
   );
+
+  useEffect(() => {
+    if (!open || !activeFlagId) return;
+    setShowMemory(false);
+    setPassesOpen(false);
+    const root = flagListRef.current;
+    if (!root) return;
+    const t = window.setTimeout(() => {
+      const card = root.querySelector<HTMLElement>(
+        `[data-flag-id="${activeFlagId}"]`,
+      );
+      card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 40);
+    return () => window.clearTimeout(t);
+  }, [open, activeFlagId, activePass?.id, viewKind]);
 
   function revealInManuscript(flag: DevelopmentalFlag) {
     const targetChapterId = flag.chapterId ?? activeChapter.id;
@@ -554,6 +642,13 @@ export function DevelopmentalPanel({
                       ? book.title?.trim() || "Whole book"
                       : activeChapter.title}
                   </h2>
+                  {viewKind !== "continuity" &&
+                  reviewScope === "scene" &&
+                  focusedScene ? (
+                    <p className="mt-1 truncate font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
+                      Scene · {focusedScene.title}
+                    </p>
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -599,10 +694,95 @@ export function DevelopmentalPanel({
                     className="overflow-hidden"
                   >
                     <p className="mt-3 font-[family-name:var(--font-ui)] text-xs leading-relaxed text-[var(--ink-muted)]">
-                      Suggestions stay here — pin a try-next into private notes,
-                      ✓/✕ teaches the next run. Five jobs: copy (mechanics,
-                      tense, POV), style (craft of the line), story, action,
-                      then book-wide continuity.
+                      Suggestions stay here — pin a try-next, or Insert a
+                      rewrite. ✓/✕ teaches the next run. Copy and Style shine on
+                      a single scene; Continuity always reads the whole book.
+                    </p>
+
+                    {focusedScene ? (
+                      <div className="mt-3 flex rounded-full border border-[rgba(45,42,38,0.1)] bg-[rgba(247,243,234,0.55)] p-0.5">
+                        <button
+                          type="button"
+                          disabled={busyKind != null}
+                          onClick={() => setReviewScope("scene")}
+                          className={cn(
+                            "min-w-0 flex-1 truncate rounded-full px-3 py-1.5 font-[family-name:var(--font-ui)] text-xs transition-colors",
+                            reviewScope === "scene"
+                              ? "bg-[var(--accent-soft)] text-[var(--ink)]"
+                              : "text-[var(--ink-faint)] hover:text-[var(--ink-muted)]",
+                          )}
+                          title={`Run Copy / Style / Story / Action on “${focusedScene.title}” only`}
+                        >
+                          This scene
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKind != null}
+                          onClick={() => setReviewScope("chapter")}
+                          className={cn(
+                            "min-w-0 flex-1 truncate rounded-full px-3 py-1.5 font-[family-name:var(--font-ui)] text-xs transition-colors",
+                            reviewScope === "chapter"
+                              ? "bg-[var(--accent-soft)] text-[var(--ink)]"
+                              : "text-[var(--ink-faint)] hover:text-[var(--ink-muted)]",
+                          )}
+                          title="Run on the whole chapter"
+                        >
+                          Whole chapter
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="mt-3 font-[family-name:var(--font-ui)] text-[0.7rem] leading-relaxed text-[var(--ink-faint)]">
+                        Focus a scene in the sidebar to run Copy or Style on
+                        just that scene — cheaper and tighter for line work.
+                      </p>
+                    )}
+
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
+                          POV
+                        </span>
+                        <select
+                          value={voiceLock.person}
+                          disabled={busyKind != null}
+                          onChange={(e) =>
+                            setDevelopmentalVoice({
+                              person: e.target.value as NarrativePersonLock,
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-[rgba(45,42,38,0.1)] bg-[rgba(247,243,234,0.7)] px-3 py-2 font-[family-name:var(--font-ui)] text-xs text-[var(--ink)] outline-none focus:border-[rgba(176,141,87,0.45)]"
+                          title="Lock grammatical person for Clarence rewrites"
+                        >
+                          <option value="auto">Auto-detect</option>
+                          <option value="first">First (I / me)</option>
+                          <option value="second">Second (you)</option>
+                          <option value="third">Third (he / she)</option>
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
+                          Tense
+                        </span>
+                        <select
+                          value={voiceLock.tense}
+                          disabled={busyKind != null}
+                          onChange={(e) =>
+                            setDevelopmentalVoice({
+                              tense: e.target.value as NarrativeTenseLock,
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-[rgba(45,42,38,0.1)] bg-[rgba(247,243,234,0.7)] px-3 py-2 font-[family-name:var(--font-ui)] text-xs text-[var(--ink)] outline-none focus:border-[rgba(176,141,87,0.45)]"
+                          title="Lock tense for Clarence rewrites"
+                        >
+                          <option value="auto">Auto-detect</option>
+                          <option value="past">Past</option>
+                          <option value="present">Present</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p className="mt-1.5 font-[family-name:var(--font-ui)] text-[0.65rem] leading-relaxed text-[var(--ink-faint)]">
+                      Set POV/tense so Insertable rewrites stay in your voice
+                      (e.g. first person past — not third).
                     </p>
 
                     <div className="mt-3 grid gap-2">
@@ -744,7 +924,10 @@ export function DevelopmentalPanel({
               </button>
             </div>
 
-            <div className="folio-scroll min-h-0 flex-1 overflow-y-auto px-5 py-5">
+            <div
+              ref={flagListRef}
+              className="folio-scroll min-h-0 flex-1 overflow-y-auto px-5 py-5"
+            >
               {busyKind ? (
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-[rgba(176,141,87,0.28)] bg-[rgba(247,243,234,0.55)] px-3 py-3">
                   <Loader2
@@ -755,10 +938,15 @@ export function DevelopmentalPanel({
                     <p className="font-[family-name:var(--font-ui)] text-sm text-[var(--ink)]">
                       {busyKind === "continuity"
                         ? "Reading the whole book…"
-                        : "Reading this chapter…"}
+                        : reviewScope === "scene" && focusedScene
+                          ? `Reading “${focusedScene.title}”…`
+                          : "Reading this chapter…"}
+                      {busyProgress ? ` · ${busyProgress}` : ""}
                     </p>
                     <p className="mt-1 font-[family-name:var(--font-ui)] text-xs text-[var(--ink-muted)]">
-                      Longer chapters can take a few minutes
+                      {reviewScope === "scene" && busyKind !== "continuity"
+                        ? "Scene passes are usually quick"
+                        : "Longer chapters can take a few minutes"}
                       {busyElapsedSec > 0 ? ` · ${busyElapsedSec}s` : ""}. Stay
                       on this chapter until it finishes.
                     </p>
@@ -774,14 +962,21 @@ export function DevelopmentalPanel({
                 <div className="space-y-6">
                   <div>
                     <p className="font-[family-name:var(--font-ui)] text-[0.65rem] uppercase tracking-[0.18em] text-[var(--ink-faint)]">
-                      {DEVELOPMENTAL_PASS_META[activePass.kind].label} ·{" "}
-                      {formatRelativeDate(activePass.createdAt)}
+                      {DEVELOPMENTAL_PASS_META[activePass.kind].label}
+                      {typeof activePass.sceneIndex === "number" &&
+                      activePass.sceneTitle
+                        ? ` · ${activePass.sceneTitle}`
+                        : ""}{" "}
+                      · {formatRelativeDate(activePass.createdAt)}
                     </p>
                     <p className="mt-2 font-[family-name:var(--font-ui)] text-xs text-[var(--ink-faint)]">
                       {openFlagCount} open moment
                       {openFlagCount === 1 ? "" : "s"}
                       {openFlagCount > 0
                         ? " · highlighted in the manuscript"
+                        : ""}
+                      {typeof activePass.sceneIndex === "number"
+                        ? " · this scene only"
                         : ""}
                     </p>
                     {activePass.summary ? (
@@ -828,13 +1023,12 @@ export function DevelopmentalPanel({
                                   ? chapterTitleById.get(flag.chapterId)
                                   : undefined
                               }
+                              allowInsert={viewKind !== "continuity"}
                               active={activeFlagId === flag.id}
                               activeSuggestionKey={activeSuggestionKey}
                               pinFlashKey={pinFlashKey}
                               pinTarget={
-                                focusedScene
-                                  ? "scene notes"
-                                  : "chapter notes"
+                                focusedScene ? "scene notes" : "chapter notes"
                               }
                               onReveal={() => revealInManuscript(flag)}
                               onSuggestionClick={(index) => {
@@ -845,6 +1039,28 @@ export function DevelopmentalPanel({
                                 const s = flag.suggestions?.[index];
                                 if (!s) return;
                                 pinTryNext(flag, s, `${flag.id}:pin:${index}`);
+                              }}
+                              onInsertSuggestion={(index) => {
+                                const s = flag.suggestions?.[index];
+                                if (!s || !editor || editor.isDestroyed) return;
+                                setActiveSuggestionKey(`${flag.id}:${index}`);
+                                const ok = replaceEditorExcerpt(
+                                  editor,
+                                  flag.excerpt,
+                                  s,
+                                );
+                                if (!ok) {
+                                  setError(CLARENCE.insertSuggestionFailed);
+                                  revealInManuscript(flag);
+                                  return;
+                                }
+                                setError(null);
+                                updateDevelopmentalFlag(activePass.id, flag.id, {
+                                  closed: true,
+                                });
+                                if (activeFlagId === flag.id) {
+                                  onActiveFlagChange?.(null);
+                                }
                               }}
                               onPinNote={() => {
                                 pinTryNext(
@@ -897,16 +1113,16 @@ export function DevelopmentalPanel({
                   </p>
                   <p className="mx-auto mt-2 max-w-[16rem] font-[family-name:var(--font-ui)] text-sm leading-relaxed text-[var(--ink-muted)]">
                     {viewKind === "continuity"
-                      ? "Run Continuity to scan the whole manuscript for name slips, cast gaps, place jumps, and timeline cracks — flags only."
+                      ? "Run Continuity to scan the whole manuscript for name slips, cast gaps, place jumps, and timeline cracks."
                       : viewKind === "copy"
-                        ? "Run Copy for mechanical polish — filters, weak verbs, tense slips, and POV hops. Flags and rewrites stay in the panel."
+                        ? "Run Copy for mechanical polish — filters, weak verbs, tense slips, and POV hops. Insert a rewrite when you like one."
                         : viewKind === "style"
                           ? "Run Style for craft of the line — flow, diction, dialogue polish, and noticeable repetition."
                           : viewKind === "action"
-                            ? "Run Action to highlight moments that want dramatized doing — flags and try-nexts only, never rewrites."
+                            ? "Run Action to highlight moments that want dramatized doing — flags and try-nexts you can pin or insert."
                             : viewKind === "story"
                               ? "Run Story for telling vs showing, pacing, plot holes, and character voice."
-                              : "Expand Runs above, then start Copy, Style, Story, or Action. The editor will flag issues without touching your words."}
+                              : "Expand Runs above, then start Copy, Style, Story, or Action. Clarence flags issues and offers optional rewrites you can insert."}
                   </p>
                   {!passesOpen ? (
                     <button
@@ -930,6 +1146,7 @@ export function DevelopmentalPanel({
 function FlagCard({
   flag,
   chapterLabel,
+  allowInsert,
   active,
   activeSuggestionKey,
   pinFlashKey,
@@ -937,6 +1154,7 @@ function FlagCard({
   onReveal,
   onSuggestionClick,
   onPinSuggestion,
+  onInsertSuggestion,
   onPinNote,
   onLike,
   onDislike,
@@ -944,6 +1162,7 @@ function FlagCard({
 }: {
   flag: DevelopmentalFlag;
   chapterLabel?: string;
+  allowInsert: boolean;
   active: boolean;
   activeSuggestionKey: string | null;
   pinFlashKey: string | null;
@@ -951,6 +1170,7 @@ function FlagCard({
   onReveal: () => void;
   onSuggestionClick: (index: number) => void;
   onPinSuggestion: (index: number) => void;
+  onInsertSuggestion: (index: number) => void;
   onPinNote: () => void;
   onLike: () => void;
   onDislike: () => void;
@@ -958,6 +1178,7 @@ function FlagCard({
 }) {
   return (
     <li
+      data-flag-id={flag.id}
       className={cn(
         "rounded-xl border px-3 py-3 transition-colors",
         active
@@ -1046,7 +1267,9 @@ function FlagCard({
       {(flag.suggestions?.length ?? 0) > 0 ? (
         <div className="mt-3 rounded-lg border border-[rgba(45,42,38,0.06)] bg-[rgba(247,243,234,0.45)] px-3 py-3">
           <p className="font-[family-name:var(--font-ui)] text-[0.6rem] uppercase tracking-[0.16em] text-[var(--ink-faint)]">
-            Rewrite · panel only
+            {allowInsert
+              ? "Rewrite · insert if you like it"
+              : "Try next · pin to notes"}
           </p>
           <ol className="mt-2 space-y-2.5">
             {(flag.suggestions ?? []).slice(0, 2).map((s, i) => {
@@ -1055,12 +1278,12 @@ function FlagCard({
               const selected = activeSuggestionKey === key;
               const pinned = pinFlashKey === pinKey;
               return (
-                <li key={key} className="flex gap-1">
+                <li key={key} className="flex flex-col gap-1.5">
                   <button
                     type="button"
                     onClick={() => onSuggestionClick(i)}
                     className={cn(
-                      "flex min-w-0 flex-1 gap-2 rounded-lg px-2 py-1.5 text-left font-[family-name:var(--font-ui)] text-sm leading-relaxed transition-colors",
+                      "flex min-w-0 w-full gap-2 rounded-lg px-2 py-1.5 text-left font-[family-name:var(--font-ui)] text-sm leading-relaxed transition-colors",
                       selected
                         ? "bg-[rgba(176,141,87,0.14)] text-[var(--ink)]"
                         : "text-[var(--ink-muted)] hover:bg-[rgba(45,42,38,0.04)] hover:text-[var(--ink)]",
@@ -1070,20 +1293,35 @@ function FlagCard({
                       {s}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`Pin suggestion ${i + 1} to ${pinTarget}`}
-                    title={`Pin to ${pinTarget} — never inserts into the manuscript`}
-                    onClick={() => onPinSuggestion(i)}
-                    className={cn(
-                      "shrink-0 self-start rounded-lg p-1.5 transition-colors",
-                      pinned
-                        ? "bg-[rgba(176,141,87,0.18)] text-[var(--accent)]"
-                        : "text-[var(--ink-faint)] hover:bg-[rgba(45,42,38,0.04)] hover:text-[var(--ink)]",
-                    )}
-                  >
-                    <Pin className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  </button>
+                  <div className="flex items-center justify-end gap-1 px-1">
+                    <button
+                      type="button"
+                      aria-label={`Pin suggestion ${i + 1} to ${pinTarget}`}
+                      title={`Pin to ${pinTarget}`}
+                      onClick={() => onPinSuggestion(i)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-2 py-1 font-[family-name:var(--font-ui)] text-[0.65rem] transition-colors",
+                        pinned
+                          ? "bg-[rgba(176,141,87,0.18)] text-[var(--accent)]"
+                          : "text-[var(--ink-faint)] hover:bg-[rgba(45,42,38,0.04)] hover:text-[var(--ink-muted)]",
+                      )}
+                    >
+                      <Pin className="h-3 w-3" strokeWidth={1.5} />
+                      {pinned ? "Pinned" : "Pin"}
+                    </button>
+                    {allowInsert ? (
+                      <button
+                        type="button"
+                        aria-label={`${CLARENCE.insertSuggestionLabel} suggestion ${i + 1}`}
+                        title={CLARENCE.insertSuggestionTitle}
+                        onClick={() => onInsertSuggestion(i)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[rgba(176,141,87,0.14)] px-2.5 py-1 font-[family-name:var(--font-ui)] text-[0.65rem] text-[var(--accent)] transition-colors hover:bg-[rgba(176,141,87,0.22)]"
+                      >
+                        <PencilLine className="h-3 w-3" strokeWidth={1.5} />
+                        {CLARENCE.insertSuggestionLabel}
+                      </button>
+                    ) : null}
+                  </div>
                 </li>
               );
             })}
@@ -1146,9 +1384,7 @@ function PassButton({
             : meta.label}
         </span>
         <span className="mt-0.5 block font-[family-name:var(--font-ui)] text-xs leading-relaxed text-[var(--ink-faint)]">
-          {busy
-            ? CLARENCE.draftingFlags
-            : meta.blurb}
+          {busy ? CLARENCE.draftingFlags : meta.blurb}
         </span>
       </span>
     </button>
@@ -1168,7 +1404,7 @@ function MemoryList({
     return (
       <p className="font-[family-name:var(--font-ui)] text-sm italic leading-relaxed text-[var(--ink-faint)]">
         Empty for now. ✓ liked and ✕ not useful on flags teach the next pass;
-        recurring habits from reviews gather here too — never for rewriting.
+        recurring habits from reviews gather here too.
       </p>
     );
   }
@@ -1178,7 +1414,7 @@ function MemoryList({
       <div className="mb-4 flex items-center justify-between gap-3">
         <p className="font-[family-name:var(--font-ui)] text-xs leading-relaxed text-[var(--ink-muted)]">
           ✓/✕ verdicts become preferences that shape later passes. Other notes
-          carry craft and continuity — never manuscript rewrites.
+          carry craft and continuity habits forward.
         </p>
         <Button
           size="sm"

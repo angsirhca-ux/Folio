@@ -7,10 +7,12 @@ import {
   chapterPassLabel,
   chapterToPlainText,
   dedupeDevelopmentalFlags,
-  detectNarrativePerson,
   narrativePersonLabel,
+  narrativeTenseLabel,
   normalizeReviewPayload,
+  normalizeVoiceLock,
   partitionChapterReviewWindows,
+  resolveNarrativeVoice,
   reviewSystemPrompt,
   reviewToolForKind,
   suggestionQualityRules,
@@ -30,6 +32,7 @@ import type {
   DevelopmentalMemoryNote,
   DevelopmentalPass,
   DevelopmentalPassKind,
+  DevelopmentalVoiceLock,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -91,6 +94,10 @@ type ReviewBody = {
    * runs every window in one request (legacy / short chapters).
    */
   window?: ReviewTextWindow;
+  /** Client scene-scoped runs send only that scene’s text in `window`. */
+  reviewScope?: "scene" | "chapter";
+  /** Author-locked POV / tense for rewrites. */
+  voice?: DevelopmentalVoiceLock;
 };
 
 function dedupeMemory(
@@ -200,8 +207,12 @@ export async function POST(request: Request) {
   const system = reviewSystemPrompt(body.kind);
   const multi = (body.window?.total ?? windows.length) > 1;
   const windowTotal = body.window?.total ?? windows.length;
-  // Detect person from the WHOLE chapter so later windows don't flip to third.
-  const narrativePerson = detectNarrativePerson(plain);
+  // Resolve person/tense from author lock, else detect on the WHOLE chapter
+  // so later windows don't flip to third / present.
+  const voiceLock = normalizeVoiceLock(body.voice);
+  const resolvedVoice = resolveNarrativeVoice(plain, voiceLock);
+  const narrativePerson = resolvedVoice.person;
+  const narrativeTense = resolvedVoice.tense;
 
   try {
     const allFlags: DevelopmentalPass["flags"] = [];
@@ -213,9 +224,14 @@ export async function POST(request: Request) {
         multi || windowTotal > 1
           ? `WINDOW ${window.index + 1} of ${windowTotal} — covering: ${window.label}. Flag ONLY issues whose excerpts appear in this window’s text. Flag every distinct issue in this window — this is not a fraction of a chapter quota.`
           : "",
-        `NARRATIVE PERSON (whole chapter): ${narrativePersonLabel(narrativePerson)}. EXAMPLE suggestions must stay in this person — do not switch to third person if the chapter is first, or vice versa.`,
+        `NARRATIVE PERSON (whole chapter): ${narrativePersonLabel(narrativePerson)}${
+          resolvedVoice.personLocked ? " — AUTHOR LOCK" : ""
+        }. Suggestions MUST stay in this person — never switch first ↔ third.`,
+        `NARRATIVE TENSE (whole chapter): ${narrativeTenseLabel(narrativeTense)}${
+          resolvedVoice.tenseLocked ? " — AUTHOR LOCK" : ""
+        }. Suggestions MUST stay in this tense.`,
         window.index > 0
-          ? `QUALITY LOCK: This is not the opening window. Keep DIRECTION + EXAMPLE as concrete and person-faithful as window 1. No generic “show more / deepen / reveal” padding.`
+          ? `QUALITY LOCK: This is not the opening window. Keep rewrites as concrete and person/tense-faithful as window 1. No generic “show more / deepen / reveal” padding.`
           : "",
       ]
         .filter(Boolean)
@@ -230,13 +246,25 @@ export async function POST(request: Request) {
         plainOverride: window.plain,
         windowNote: windowParts || undefined,
         narrativePerson,
+        narrativeTense,
+        personLocked: resolvedVoice.personLocked,
+        tenseLocked: resolvedVoice.tenseLocked,
       });
 
-      const baseUser = `Run a ${passLabel} pass on the current chapter${
-        windowTotal > 1
-          ? ` (window ${window.index + 1}/${windowTotal})`
-          : ""
-      }.
+      const sceneScoped = body.reviewScope === "scene";
+      const scopeLine = sceneScoped
+        ? `Run a ${passLabel} pass on this ONE scene only (“${window.label}”)${
+            windowTotal > 1
+              ? ` (part ${window.index + 1}/${windowTotal} of a long scene)`
+              : ""
+          }. Flag ONLY issues in the scene text below — do not invent problems from the rest of the chapter.`
+        : `Run a ${passLabel} pass on the current chapter${
+            windowTotal > 1
+              ? ` (window ${window.index + 1}/${windowTotal})`
+              : ""
+          }.`;
+
+      const baseUser = `${scopeLine}
 
 Remember:
 - Fill the flags array FIRST (verbatim excerpts the author can find on the page), then a 1–2 sentence summary last.
@@ -245,9 +273,13 @@ Remember:
 - For Action: every kinetic opportunity (summarized beat, static block, talking-heads stretch, blurred fumble, labeled emotion wanting a gesture) must be its own flag.
 - For Copy: name governing tense and POV in the summary; flag mechanical nits, tense slips, and viewpoint hops as discrete excerpts.
 - For Style: flag craft-of-the-line issues (flow, diction, dialogue polish, noticeable repetition) — not filter-word lists or tense drills.
-- Suggestions stay in this review only — never rewrite or insert into the manuscript.
+- Return suggestions as optional rewrites the author may insert in place of the excerpt — you never write into the manuscript yourself.
+- Each excerpt must be the FULL sentence or clause the rewrite replaces (not a few words). Insert swaps excerpt → suggestion 1:1.
 
-${suggestionQualityRules(narrativePerson)}
+${suggestionQualityRules(narrativePerson, narrativeTense, {
+  personLocked: resolvedVoice.personLocked,
+  tenseLocked: resolvedVoice.tenseLocked,
+})}
 
 ${context}`;
 
@@ -298,7 +330,10 @@ Call ${REVIEW_TOOL_NAME} again with:
 1) flags array FIRST — each flag needs category, verbatim excerpt from the chapter, note, and two suggestions
 2) brief summary LAST (1–2 sentences only)
 
-${suggestionQualityRules(narrativePerson)}
+${suggestionQualityRules(narrativePerson, narrativeTense, {
+  personLocked: resolvedVoice.personLocked,
+  tenseLocked: resolvedVoice.tenseLocked,
+})}
 
 ${context}`,
         });

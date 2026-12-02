@@ -221,6 +221,10 @@ export function MobileWriteApp() {
             key={`${mode}-${activeId}`}
             documentId={activeId}
             content={activeContent}
+            chapterTitle={
+              mode === "manuscript" ? activeChapter.title : undefined
+            }
+            protectChapterHeading={mode === "manuscript"}
             onChange={
               mode === "manuscript"
                 ? (html) => updateChapterContent(html, activeId)
